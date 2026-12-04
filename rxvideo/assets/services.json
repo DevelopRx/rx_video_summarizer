@@ -1,0 +1,58 @@
+{
+  "_about": "Presets for the Service list. The window fills in Server and Model from these. model 'auto' uses the model the server has loaded. local: runs on your PC (no key needed). key_env: environment variable the API key is read from. key_site: where to get a key. context: context length to assume for cloud services (local ones are detected). chunk_chars: fixed request size for services with low per-minute token limits. auto_filter: with 'auto', only use models whose name ends with this (free models). router: the model is a router that picks a model itself (it may not be listed). claude_code: the Server box holds the Claude Code command, not a web address.",
+  "Strata": {
+    "server": "http://127.0.0.1:47831/v1",
+    "model": "auto",
+    "local": true
+  },
+  "LM Studio": {
+    "server": "http://localhost:1234/v1",
+    "model": "auto",
+    "local": true
+  },
+  "Ollama": {
+    "server": "http://localhost:11434/v1",
+    "model": "auto",
+    "local": true
+  },
+  "Gemini": {
+    "server": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "model": "gemini-3.8-flash",
+    "key_env": "GEMINI_API_KEY",
+    "key_site": "aistudio.google.com",
+    "context": 128000
+  },
+  "Groq": {
+    "server": "https://api.groq.com/openai/v1",
+    "model": "openai/gpt-oss-120b",
+    "key_env": "GROQ_API_KEY",
+    "key_site": "console.groq.com",
+    "context": 128000,
+    "chunk_chars": 20000
+  },
+  "OpenRouter": {
+    "server": "https://openrouter.ai/api/v1",
+    "model": "openrouter/free",
+    "router": true,
+    "key_env": "OPENROUTER_API_KEY",
+    "key_site": "openrouter.ai",
+    "context": 32000,
+    "auto_filter": ":free"
+  },
+  "Claude Code": {
+    "server": "claude",
+    "model": "sonnet",
+    "claude_code": true,
+    "context": 200000,
+    "models": [
+      "sonnet",
+      "haiku",
+      "opus"
+    ]
+  },
+  "Custom": {
+    "server": "",
+    "model": "auto",
+    "local": true
+  }
+}

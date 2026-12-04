@@ -1,0 +1,208 @@
+"""The Settings section: AI service, server, API key, model, reasoning, context, output folder
+and text size. It remembers each service's own server, model and context, and gives the
+window an Endpoint (models.Endpoint) describing what's set."""
+import os
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, ttk
+
+from ..config import (
+    AUTO_REASONING,
+    CONTEXT_CHOICES,
+    DEFAULT_API_KEY,
+    DEFAULT_MODEL,
+    REASONING_CHOICES,
+    SERVICES,
+    default_output_dir,
+    first_service,
+)
+from ..history import choice_setting
+from ..models import Endpoint
+from .widgets import Tooltip, dialogs
+
+
+class SettingsPanel:
+    def __init__(self, parent, saved, on_test, on_zoom, larger_ui, on_larger_ui, announce):
+        """saved: the settings file's contents; on_test: Test Connection; on_zoom(step):
+        the − + buttons; larger_ui / on_larger_ui: the checkbox; announce(text): the status line."""
+        self.announce = announce
+        box = self.frame = ttk.LabelFrame(parent, text="Settings", padding=(10, 4, 10, 8))
+        # AI service. The button is packed first so it never gets pushed off the edge.
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(2, 0))
+        self.test_btn = ttk.Button(row, text="Test Connection", command=on_test)
+        self.test_btn.pack(side="right", padx=(10, 0))
+        Tooltip(self.test_btn, "Check that the service answers, and list its models.")
+        ttk.Label(row, text="Service:").pack(side="left")
+        saved_services = saved.get("services") if isinstance(saved.get("services"), dict) else {}
+        self.services = {name: dict(v) for name, v in saved_services.items()
+                         if name in SERVICES and isinstance(v, dict)}
+        self.session_keys = {}  # API keys typed this session (never saved to disk)
+        start = choice_setting(saved.get("service"), SERVICES, first_service())
+        self.service = tk.StringVar(value=start)
+        self.current = start
+        service_box = ttk.Combobox(row, textvariable=self.service, values=list(SERVICES), state="readonly", width=12)
+        service_box.pack(side="left", padx=(4, 12))
+        service_box.bind("<<ComboboxSelected>>", lambda _e: self.on_service_selected())
+        ttk.Label(row, text="Server:").pack(side="left")
+        self.server = tk.StringVar()
+        ttk.Entry(row, textvariable=self.server, width=18).pack(side="left", fill="x", expand=True, padx=(4, 12))
+        ttk.Label(row, text="API Key:").pack(side="left")
+        self.api_key = tk.StringVar()
+        self.api_entry = ttk.Entry(row, textvariable=self.api_key, show="•", width=18)
+        self.api_entry.pack(side="left", padx=(4, 0))
+        Tooltip(self.api_entry, "Only for cloud services. Kept while the program is open; never saved to disk.")
+        # model
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Model:").pack(side="left")
+        self.model = tk.StringVar()
+        self.model_box = ttk.Combobox(row, textvariable=self.model, values=[DEFAULT_MODEL], width=38)
+        self.model_box.pack(side="left", padx=(4, 12))
+        Tooltip(self.model_box, "'auto' uses the model the server has loaded. Test Connection fills this list.")
+        ttk.Label(row, text="Reasoning:").pack(side="left")
+        self.reasoning = tk.StringVar(value=choice_setting(saved.get("reasoning"), REASONING_CHOICES, "auto"))
+        reasoning_box = ttk.Combobox(row, textvariable=self.reasoning, state="readonly", width=8,
+                                     values=REASONING_CHOICES)
+        reasoning_box.pack(side="left", padx=(4, 12))
+        Tooltip(reasoning_box, "How hard reasoning models think, if the service supports it. auto uses low: "
+                               "good summaries in the least time.")
+        ttk.Label(row, text="Context (Tokens):").pack(side="left")
+        self.context = tk.StringVar(value="auto")
+        context_box = ttk.Combobox(row, textvariable=self.context, values=CONTEXT_CHOICES, width=8)
+        context_box.pack(side="left", padx=(4, 0))
+        Tooltip(context_box, "How much text the model can read at once. Leave on 'auto' unless the "
+                             "status bar says it was assumed; then set what your model is loaded with.")
+        # output folder
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Output Folder:").pack(side="left")
+        out_dir = saved.get("output_dir")
+        if not isinstance(out_dir, str) or not out_dir.strip():
+            out_dir = default_output_dir()
+        self.output_dir = tk.StringVar(value=out_dir)
+        ttk.Entry(row, textvariable=self.output_dir).pack(side="left", fill="x", expand=True, padx=(4, 6))
+        ttk.Button(row, text="Browse...", command=self.choose_output_dir).pack(side="left")
+        self.save_pdf = tk.BooleanVar(value=saved.get("save_pdf") is True)
+        pdf_box = ttk.Checkbutton(row, text="Also Save PDF", variable=self.save_pdf)
+        pdf_box.pack(side="left", padx=(12, 0))
+        Tooltip(pdf_box, "Export Markdown also saves the note as a PDF next to it, with bookmarks "
+                         "for its sections (the contents panel in a PDF viewer).")
+        # text size
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Text Size:").pack(side="left")
+        smaller = ttk.Button(row, text="−", width=3, command=lambda: on_zoom(-1))
+        smaller.pack(side="left", padx=(4, 0))
+        self.text_size_label = tk.StringVar()
+        ttk.Label(row, textvariable=self.text_size_label, width=6, anchor="center").pack(side="left")
+        bigger = ttk.Button(row, text="+", width=3, command=lambda: on_zoom(1))
+        bigger.pack(side="left")
+        for button in (smaller, bigger):
+            Tooltip(button, "Text size of the Summary, Transcript and Ask Video tabs. "
+                            "Also Ctrl+plus, Ctrl+minus and Ctrl+0.")
+        ttk.Checkbutton(row, text="Larger Buttons and Labels", variable=larger_ui,
+                        command=on_larger_ui).pack(side="left", padx=(20, 0))
+        self.load_service(start, announce=False)
+
+    # ----- what's set -----
+    def preset(self):
+        return SERVICES.get(self.service.get(), SERVICES["Custom"])
+
+    def context_setting(self):
+        value = self.context.get().strip().lower().replace(",", "")
+        return int(value) if value.isdigit() and int(value) >= 1024 else None
+
+    def endpoint(self):
+        """The service as set now, for a job."""
+        reasoning = self.reasoning.get()
+        return Endpoint(service=self.service.get(), server=self.server.get().strip(),
+                        api_key=self.api_key.get().strip(), model=self.model.get().strip() or DEFAULT_MODEL,
+                        reasoning=AUTO_REASONING if reasoning == "auto" else reasoning,
+                        context=self.context_setting(), preset=dict(self.preset()))
+
+    def summary_text(self):
+        """The service and model, for when Settings is folded away."""
+        model = self.model.get().strip() or DEFAULT_MODEL
+        if len(model) > 32:
+            model = model[:31] + "…"
+        context = self.context.get().strip() or "auto"
+        extra = "" if context == "auto" else f"  ·  context {context}"
+        return f"{self.service.get()}  ·  {model}{extra}"
+
+    def saved(self):
+        """What the settings file keeps of this panel (never the API keys)."""
+        self.remember_service()
+        return {"output_dir": self.output_dir.get().strip(), "service": self.service.get(),
+                "services": self.services, "reasoning": self.reasoning.get(), "save_pdf": self.save_pdf.get()}
+
+    def variables(self):
+        """The values whose change should save the settings."""
+        return (self.service, self.server, self.model, self.context, self.reasoning, self.output_dir,
+                self.save_pdf)
+
+    # ----- services -----
+    def remember_service(self):
+        """Keep the server, model and context (and, for this session only, the key)
+        typed for the current service."""
+        name = self.current
+        self.services[name] = {"server": self.server.get().strip(), "model": self.model.get().strip(),
+                               "context": self.context.get().strip() or "auto"}
+        self.session_keys[name] = self.api_key.get().strip()
+
+    def on_service_selected(self):
+        self.remember_service()
+        self.load_service(self.service.get())
+
+    def load_service(self, name, announce=True):
+        preset = SERVICES[name]
+        mine = self.services.get(name, {})
+        if name != "Custom" or mine:
+            self.server.set(mine.get("server") or preset["server"])
+            self.model.set(mine.get("model") or preset["model"])
+            self.context.set(mine.get("context") or "auto")
+        # Each service keeps its own key. A key typed for one service is never carried over to
+        # another: Custom could be any server, even a plain http:// one.
+        key = self.session_keys.get(name) or os.environ.get(preset.get("key_env") or "", "")
+        self.api_key.set(key or (DEFAULT_API_KEY if preset.get("local") else ""))
+        suggested = [preset["model"]] if preset["model"] != DEFAULT_MODEL else []
+        self.model_box.configure(values=suggested + [DEFAULT_MODEL])
+        claude = bool(preset.get("claude_code"))
+        if claude:  # signs in with your Claude account: no API key
+            self.api_key.set("")
+            self.model_box.configure(values=list(preset.get("models") or []))
+        self.api_entry.configure(state="disabled" if claude else "normal")
+        self.current = name
+        if announce:
+            if claude:
+                self.announce("Using Claude Code with your Claude plan (no API key needed). "
+                              "Click Test Connection to check that it's installed and signed in.")
+            elif preset.get("key_env") and not self.api_key.get():
+                self.announce(f"Paste your {name} API key (free at {preset['key_site']}), "
+                              f"or set the {preset['key_env']} environment variable.")
+            else:
+                self.announce(f"Using {name}.")
+
+    def key_missing(self):
+        """For cloud services, explain where to get a key if the API Key box is empty."""
+        preset = self.preset()
+        if preset.get("key_env") and not self.api_key.get().strip():
+            name = self.service.get()
+            dialogs.showinfo(
+                "API Key Needed",
+                f"{name} needs an API key. You can get one free at {preset['key_site']}.\n\n"
+                f"Paste it into the API Key box. To avoid pasting it every time, set an "
+                f"environment variable named {preset['key_env']} to your key, then restart "
+                f"this program (or PyCharm).")
+            return True
+        return False
+
+    def set_models(self, models):
+        self.model_box.configure(values=list(models))
+
+    def choose_output_dir(self):
+        start = self.output_dir.get().strip() or default_output_dir()
+        folder = filedialog.askdirectory(title="Choose where to save the notes",
+                                         initialdir=start if Path(start).is_dir() else str(Path.home()))
+        if folder:
+            self.output_dir.set(folder)

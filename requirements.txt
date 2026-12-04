@@ -1,0 +1,6 @@
+# What Rx Video Summarizer needs:  python -m pip install -U -r requirements.txt
+# Known to work (December 2026): yt-dlp 2026.11.23, Pillow 13.0.0 and fpdf2 2.9.0, on Python 3.12 and 3.13.
+# yt-dlp is kept up to date on purpose (-U): YouTube and Rumble change often.
+yt-dlp[default,curl-cffi]>=2025.11.12
+pillow>=10
+fpdf2>=2.8,<3              # Also Save PDF (pure Python; fonttools comes with it)
