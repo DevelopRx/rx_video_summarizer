@@ -1,8 +1,7 @@
 """The window for adding your own summary styles."""
 
 import tkinter as tk
-from tkinter import messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
+from tkinter import ttk
 
 from ..stylebook import (
     BUILTIN_STYLES,
@@ -10,7 +9,10 @@ from ..stylebook import (
     STYLE_SUFFIX,
     suffix_for,
 )
-from .widgets import dialogs
+from . import conventions as osc
+from . import theme
+from .tokens import SPACE
+from .widgets import ScrolledText, dialogs
 
 
 class StyleEditor:
@@ -25,50 +27,57 @@ class StyleEditor:
         win.title("Summary Styles")
         win.transient(app.root)
         win.protocol("WM_DELETE_WINDOW", self.close)
-        frame = ttk.Frame(win, padding=10)
+        win.bind("<Escape>", lambda _e: self.close())
+        theme.window_opened(win)
+        frame = ttk.Frame(win, padding=SPACE.md)
         frame.pack(fill="both", expand=True)
 
         left = ttk.Frame(frame)
         left.pack(side="left", fill="y")
-        ttk.Label(left, text="Styles:").pack(anchor="w")
+        ttk.Label(left, text="Styles").pack(anchor="w")
         self.listbox = tk.Listbox(left, width=26, height=14, exportselection=False,
                                   font=app.fonts["text"])
-        self.listbox.pack(fill="y", expand=True, pady=(2, 0))
+        theme.style_text(self.listbox)
+        self.listbox.pack(fill="y", expand=True, pady=(SPACE.xxs, 0))
         self.listbox.bind("<<ListboxSelect>>", lambda _e: self.on_select())
         buttons = ttk.Frame(left)
-        buttons.pack(fill="x", pady=(6, 0))
+        buttons.pack(fill="x", pady=(SPACE.xs, 0))
         ttk.Button(buttons, text="New", command=self.new).pack(side="left")
-        ttk.Button(buttons, text="Copy", command=self.duplicate).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Copy", command=self.duplicate).pack(side="left", padx=SPACE.xs)
         self.delete_btn = ttk.Button(buttons, text="Delete", command=self.delete)
         self.delete_btn.pack(side="left")
 
         right = ttk.Frame(frame)
-        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        right.pack(side="left", fill="both", expand=True, padx=(SPACE.lg, 0))
         bottom = ttk.Frame(right)
-        bottom.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        self.save_btn = ttk.Button(bottom, text="Save", command=self.save, style="Bold.TButton")
-        self.save_btn.pack(side="right", padx=(0, 6))
+        bottom.pack(side="bottom", fill="x", pady=(SPACE.sm, 0))
+        row = ttk.Frame(bottom)
+        row.pack(side="right")
+        self.save_btn = ttk.Button(row, text="Save", command=self.save, style="Accent.TButton")
+        close_btn = ttk.Button(row, text="Close", command=self.close)
+        for i, button in enumerate(osc.dialog_button_order(self.save_btn, close_btn)):
+            button.grid(row=0, column=i, padx=(SPACE.xs if i else 0, 0))
         self.note = tk.StringVar()
-        ttk.Label(bottom, textvariable=self.note, foreground="#666666").pack(side="left")
+        ttk.Label(bottom, textvariable=self.note, style="Muted.TLabel").pack(side="left")
         grid = ttk.Frame(right)
         grid.pack(fill="x")
         grid.columnconfigure(1, weight=1)
         self.name = tk.StringVar()
         self.suffix = tk.StringVar()
-        ttk.Label(grid, text="Name:").grid(row=0, column=0, sticky="w")
+        ttk.Label(grid, text="Name").grid(row=0, column=0, sticky="w", padx=(0, SPACE.sm))
         self.name_entry = ttk.Entry(grid, textvariable=self.name)
-        self.name_entry.grid(row=0, column=1, sticky="ew", pady=2)
-        ttk.Label(grid, text="File Ending:").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        self.name_entry.grid(row=0, column=1, sticky="ew")
+        ttk.Label(grid, text="File ending").grid(row=1, column=0, sticky="w", padx=(0, SPACE.sm), pady=(SPACE.xs, 0))
         self.suffix_entry = ttk.Entry(grid, textvariable=self.suffix, width=20)
-        self.suffix_entry.grid(row=1, column=1, sticky="w", pady=2)
+        self.suffix_entry.grid(row=1, column=1, sticky="w", pady=(SPACE.xs, 0))
         ttk.Label(grid, text='Added to the note name, e.g. "Solar Panels - action-items". '
-                             "Leave empty to use the name.", foreground="#666666").grid(
-            row=2, column=1, sticky="w")
-        ttk.Label(right, text="Instructions for the AI (What to Write):").pack(anchor="w", pady=(8, 2))
+                             "Leave empty to use the name.", style="Muted.TLabel").grid(
+            row=2, column=1, sticky="w", pady=(SPACE.xxs, 0))
+        ttk.Label(right, text="Instructions for the AI (what to write)").pack(anchor="w", pady=(SPACE.md, SPACE.xxs))
         self.prompt = ScrolledText(right, wrap="word", width=60, height=9, font=app.fonts["text"],
-                                   padx=6, pady=6)
+                                   padx=SPACE.xs, pady=SPACE.xs)
         self.prompt.pack(fill="both", expand=True)
+        self.prompt._restyle = lambda _p: self.set_editable(str(self.name_entry.cget("state")) != "disabled")
 
         self.fill_list(app.style.get())
         win.update_idletasks()
@@ -101,7 +110,10 @@ class StyleEditor:
         state = "normal" if editable else "disabled"
         for widget in (self.name_entry, self.suffix_entry, self.save_btn):
             widget.configure(state=state)
-        self.prompt.configure(state=state, background="white" if editable else "#f0f0f0")
+        p = theme.palette
+        theme.style_text(self.prompt)
+        self.prompt.configure(state=state, background=p.surface if editable else p.surface_alt,
+                              foreground=p.text if editable else p.text_muted)
 
     def put(self, name, suffix, prompt):
         self.prompt.configure(state="normal")
@@ -130,8 +142,8 @@ class StyleEditor:
         """If there are unsaved edits, ask what to do. False means: stay here."""
         if str(self.save_btn.cget("state")) == "disabled" or self.fields() == self.loaded:
             return True
-        answer = messagebox.askyesnocancel("Unsaved Changes", "Save the changes to this style?",
-                                           parent=self.win)
+        answer = dialogs.confirm("Unsaved Changes", "Save the changes to this style?", "Save",
+                                 parent=self.win, default="action", other=("Don't save", False))
         if answer is None:
             return False
         return self.save() if answer else True
@@ -211,7 +223,8 @@ class StyleEditor:
     def delete(self):
         if not self.current:
             return
-        if not messagebox.askyesno("Delete Style", f'Delete the style "{self.current}"?', parent=self.win):
+        if not dialogs.confirm("Delete Style", f'Delete the style "{self.current}"? This can\'t be undone.',
+                               "Delete style", parent=self.win, danger=True):
             return
         styles = self.app.custom_styles
         styles.remove(self.custom(self.current))

@@ -53,6 +53,13 @@ CLAUDE_CODE_ARGS = ("-p", "--output-format", "stream-json", "--verbose", "--incl
 # Leaves out your own CLAUDE.md, hooks, plugins and skills. Always used: a Claude Code too old
 # to have it is reported as too old, never run without it (your hooks could run commands).
 CLAUDE_SAFE_MODE_ARG = "--safe-mode"
+CLAUDE_SAFE_MODE_ENV = "CLAUDE_CODE_SAFE_MODE"   # the same, as an environment variable
+CLAUDE_SAFE_MODE_VERSION = "2.1.169"             # the first Claude Code with safe mode
+# Environment variables that make Claude Code use an API key, another server or a cloud
+# provider (Amazon Bedrock, Google Vertex AI, Microsoft Foundry) instead of your Claude plan.
+# They are left out of Claude Code's environment; your own environment isn't changed.
+CLAUDE_BILLING_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                      "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 # Model names passed to Claude Code: "sonnet", "opus[1m]", "claude-sonnet-4-5" and the like.
 # Nothing else, so a name can't be read as an option, or as a command by Windows (claude.cmd).
 CLAUDE_MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,99}"
@@ -265,15 +272,15 @@ def doctor():
     try:
         import fpdf
     except ImportError:
-        add("WARN", "fpdf2 (Also Save PDF)", "Without it, Export Markdown can't also save a PDF: pip install fpdf2")
+        add("WARN", "fpdf2 (Also save PDF)", "Without it, Export Markdown can't also save a PDF: pip install fpdf2")
     else:
         from . import pdf_export
         problem = pdf_export.self_check()   # makes a small test PDF with bookmarks
         if problem:
-            add("WARN", f"fpdf2 {fpdf.__version__} (Also Save PDF)",
+            add("WARN", f"fpdf2 {fpdf.__version__} (Also save PDF)",
                 f"{problem}. The fpdf2 version listed in requirements.txt is known to work.")
         else:
-            add("OK", f"fpdf2 {fpdf.__version__} (Also Save PDF, test PDF with bookmarks made)")
+            add("OK", f"fpdf2 {fpdf.__version__} (Also save PDF, test PDF with bookmarks made)")
     if _check_http_socket_hook():
         add("OK", "Stop can cut a running answer")
     else:
@@ -291,11 +298,18 @@ def doctor():
     return results
 
 
+def doctor_report(results=None):
+    """doctor()'s results as text, and the exit code (1 if anything failed)."""
+    results = doctor() if results is None else results
+    lines = []
+    for status, what, details in results:
+        lines.append(f"{status:5} {what}")
+        lines += [f"      {line}" for line in details.splitlines()]
+    return "\n".join(lines), 1 if any(status == "FAIL" for status, _, _ in results) else 0
+
+
 def print_doctor_report():
     """Print doctor()'s results; returns the exit code (1 if anything failed)."""
-    results = doctor()
-    for status, what, details in results:
-        print(f"{status:5} {what}")
-        for line in details.splitlines():
-            print(f"      {line}")
-    return 1 if any(status == "FAIL" for status, _, _ in results) else 0
+    text, code = doctor_report()
+    print(text)
+    return code

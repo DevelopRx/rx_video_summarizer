@@ -222,6 +222,16 @@ class ThinkFilter:
         return out
 
 
+def _as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _first_choice(obj):
+    """The first of a streamed event's choices, or {} if it has none (or they're malformed)."""
+    choices = obj.get("choices")
+    return _as_dict(choices[0]) if isinstance(choices, list) and choices else {}
+
+
 def _stream_error(error, service):
     if OVERFLOW_RE.search(str(error)):
         return ContextOverflow(str(error), service=service)
@@ -261,7 +271,10 @@ def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the serv
                     try:
                         data = json.loads(body)
                         choice = data["choices"][0]
-                        emit(choice["message"].get("content") or "")
+                        content = choice["message"].get("content") or ""
+                        if not isinstance(content, str):
+                            raise TypeError("content isn't text")
+                        emit(content)
                         finish, usage = choice.get("finish_reason"), data.get("usage")
                     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                         if isinstance(data, dict) and data.get("error"):
@@ -282,17 +295,20 @@ def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the serv
                     obj = json.loads(data)
                 except ValueError:
                     continue
+                if not isinstance(obj, dict):   # not an event this program knows: skip it
+                    continue
                 if obj.get("error"):
                     raise _stream_error(obj["error"], service)
                 if obj.get("usage"):
                     usage = obj["usage"]
-                choice = (obj.get("choices") or [{}])[0]
+                choice = _first_choice(obj)
                 finish = choice.get("finish_reason") or finish
-                delta = choice.get("delta") or choice.get("message") or {}
+                delta = _as_dict(choice.get("delta")) or _as_dict(choice.get("message"))
                 if on_thinking and (delta.get("reasoning_content") or delta.get("reasoning")):
                     on_thinking()
-                if delta.get("content"):
-                    emit(delta["content"])
+                content = delta.get("content")
+                if isinstance(content, str) and content:
+                    emit(content)
     except (socket.timeout, TimeoutError):
         raise TooSlow(service=service) from None
     emit(filt.flush(), final=True)
@@ -593,6 +609,8 @@ def _send(url, endpoint, payload, on_text, on_thinking, cancel):
     try:
         choice = data["choices"][0]
         content = choice["message"].get("content") or ""
+        if not isinstance(content, str):
+            raise TypeError("content isn't text")
     except (KeyError, IndexError, TypeError, AttributeError):
         raise BadResponse(str(data)[:300], service=service) from None
     usage = data.get("usage")

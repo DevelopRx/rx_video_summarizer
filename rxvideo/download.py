@@ -26,12 +26,13 @@ from .errors import (
     EmptyCaptions,
     NotCaptions,
     NoTranscript,
+    NotAVideoLink,
     PlaylistLink,
     RumbleBlocked,
     SiteError,
     http_status,
 )
-from .links import _set_query, site_name, video_key
+from .links import _set_query, is_video_link, site_name, video_key
 from .messages import caption_error_text
 from .models import Video
 
@@ -318,7 +319,10 @@ def _no_text(page, warnings):
 def fetch_transcript(url, lang=CAPTION_LANG, cancel=None):
     """The video's details and transcript (YouTube or Rumble), as a Video. If a YouTube
     transcript isn't in English, YouTube's English translation is fetched too (text_en) when
-    it exists. cancel (a CancelToken) stops it between downloads."""
+    it exists. cancel (a CancelToken) stops it between downloads. Only YouTube and Rumble
+    video links are read (yt-dlp would read many other sites, which this program isn't made for)."""
+    if not is_video_link(url):
+        raise NotAVideoLink()
     problem = compat.setup_problem()   # a missing yt-dlp, and one too old for YouTube today
     if problem:
         raise problem

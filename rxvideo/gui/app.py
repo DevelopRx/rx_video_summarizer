@@ -10,7 +10,7 @@ import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from .. import APP_NAME
 from ..ai_client import auto_choice, can_chat
@@ -22,14 +22,14 @@ from ..config import (
     REGEN_TEMPERATURE,
     TEMPERATURE,
     default_output_dir,
+    program_folder,
 )
 from ..export import (
     EXPORT_THUMB_ZOOM,
-    escape_html,
+    escape_plain,
     export_note,
     front_matter,
     note_path,
-    open_in_file_manager,
     play_ding,
     safe_name,
     shorten_title,
@@ -48,7 +48,7 @@ from ..history import (
     save_video,
 )
 from ..links import clean_link, is_video_link, url_at, video_key
-from ..messages import PDF_MISSING
+from ..messages import NOT_A_VIDEO_LINK, PDF_MISSING
 from ..models import Answer, QuestionRequest, SummaryRequest
 from ..pdf_export import write_pdf
 from ..stylebook import (
@@ -59,21 +59,22 @@ from ..stylebook import (
     with_style_suffix,
 )
 from ..summarize import drop_title_heading
-from .jobs import JobRunner, run_question, run_summary, run_test
-from .settings_panel import SettingsPanel
+from . import conventions as osc
+from . import theme
+from .jobs import JobRunner, run_doctor, run_question, run_summary, run_test
+from .menus import MenuBar
+from .settings_panel import APPEARANCES, SettingsPanel
 from .style_editor import StyleEditor
 from .tabs import AskTab, SummaryTab, TranscriptTab
+from .tokens import SIZE, SPACE
 from .widgets import (
-    LINK_COLOR,
-    TAB_BORDER,
-    TAB_COLOR,
-    TAB_HOVER,
     TEXT_SIZES,
     UI_FONT_NAMES,
     Tooltip,
     clipboard_sequence,
     clipboard_text_size,
     dialogs,
+    install_edit_menus,
     set_window_icon,
 )
 
@@ -81,6 +82,7 @@ log = logging.getLogger(__name__)
 
 
 KEPT_MARK = "  ✓"   # after a style in the Style list: this video already has a summary in it
+SYSTEM_CHECK_MS = 10_000   # with Appearance set to System, how often to look for a change
 
 
 class App:
@@ -116,20 +118,30 @@ class App:
             "translation_failed": self.on_translation_failed, "ask_reset": self.on_ask_reset,
             "ask_text": self.on_ask_text, "ask_done": self.on_ask_done, "ask_error": self.on_ask_error,
             "no_transcript": self.on_no_transcript, "error": self.on_error, "test_done": self.on_test_done,
+            "doctor_done": self.on_doctor_done, "system_dark": self.on_system_dark,
         }
         self.jobs = JobRunner(root, self.handlers, self.internal_error)
 
         root.title(APP_NAME)
         set_window_icon(root)
-        self._size_window()
         saved = load_settings()
+        self._size_window(saved)
+        # the look: the system's font at the guide's sizes, and the colours for light or dark
+        theme.setup_fonts(root)
+        self.appearance = tk.StringVar(value=choice_setting(saved.get("appearance"),
+                                                            [v for v, _ in APPEARANCES], "system"))
+        self.dark = theme.resolve(self.appearance.get())
+        theme.apply(root, self.dark)
         self._setup_fonts(saved)
         self._build(saved)
+        self.menus = MenuBar(self)
+        self._bind_keys()
         self.apply_text_size()
         self.show_settings(self.settings_open.get())
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(50, self.jobs.poll)
         root.after(300, self.watch_clipboard)
+        root.after(SYSTEM_CHECK_MS, self.check_system_appearance)
         self.update_button_styles()
         problems = " ".join(p for p in (DATA_FOLDER_PROBLEM, SERVICES_PROBLEM) if p)
         if problems:
@@ -137,7 +149,7 @@ class App:
         # Save settings shortly after any change, not only when the window is closed
         # (stopping the program from PyCharm, or a crash, skips that).
         for var in (*self.settings.variables(), self.style, self.include_transcript, self.include_qa,
-                    self.front_matter, self.settings_open, self.larger_ui):
+                    self.front_matter, self.settings_open, self.larger_ui, self.appearance):
             var.trace_add("write", lambda *_: self.schedule_save())
         for var in (self.settings.service, self.settings.model, self.settings.context):
             var.trace_add("write", lambda *_: self.update_settings_summary())
@@ -145,15 +157,24 @@ class App:
     # ======================================================================
     # Building the window
     # ======================================================================
-    def _size_window(self):
-        """Size the window for the screen and the Windows display scaling (125%, 150%, ...)."""
+    def _size_window(self, saved):
+        """The size and place the window had last time, if it's still on the screen; otherwise
+        a size for the screen and the display scaling (125%, 150%, ...), centred."""
         root = self.root
         scale = max(1.0, root.winfo_fpixels("1i") / 96)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.minsize(min(int(980 * scale), sw), min(int(600 * scale), sh))   # every control keeps room
+        place = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(saved.get("window") or ""))
+        if place:
+            w, h, x, y = (int(v) for v in place.groups())
+            if w <= sw and h <= sh and -w // 2 < x < sw - 100 and 0 <= y < sh - 100:
+                root.geometry(f"{w}x{h}{x:+d}{y:+d}")
+                if saved.get("maximized") is True and osc.IS_WIN:
+                    root.after_idle(lambda: root.state("zoomed"))
+                return
         width = min(int(1120 * scale), int(sw * 0.94))
         height = min(int(800 * scale), int(sh * 0.86))
         root.geometry(f"{width}x{height}+{max(0, (sw - width) // 2)}+{max(0, (sh - height) // 3)}")
-        root.minsize(min(int(1000 * scale), sw), min(int(560 * scale), sh))
 
     def _setup_fonts(self, saved):
         self.text_size = int_setting(saved.get("text_size"), TEXT_SIZES[2], TEXT_SIZES[0], TEXT_SIZES[1])
@@ -162,181 +183,172 @@ class App:
         for name in ("bold", "heading", "title"):
             self.fonts[name] = text_font.copy()
         self.fonts["code"] = tkfont.nametofont("TkFixedFont").copy()   # code blocks in summaries
-        self.ui_fonts = {}   # Tk's own fonts, as they were, for "Larger Buttons and Labels"
+        self.ui_fonts = {}   # Tk's own fonts, as they were, for "Larger buttons and labels"
         for name in UI_FONT_NAMES:
             try:
                 self.ui_fonts[name] = tkfont.nametofont(name).actual("size")
             except tk.TclError:
                 pass
-        self.bold_button_font = tkfont.nametofont("TkDefaultFont").copy()  # keep a reference
-        self.ttk_style = ttk.Style(self.root)
-        self.ttk_style.configure("Bold.TButton", font=self.bold_button_font)
-        self.setup_tab_style(self.ttk_style)
         self.larger_ui = tk.BooleanVar(value=bool(saved.get("larger_ui", False)))
         self.apply_ui_size()
 
     def _build(self, saved):
+        """The window, top to bottom: the video link and style rows, the Settings card, the
+        three tabs, the note and export row, and the status bar. Laid out with grid, every
+        gap from the spacing tokens."""
         root = self.root
-        main = ttk.Frame(root, padding=10)
-        main.pack(fill="both", expand=True)
-        self._build_link_row(main)
-        self._build_style_row(main, saved)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(0, weight=1)
+        main = self.main = ttk.Frame(root, padding=(SPACE.md, SPACE.md, SPACE.md, SPACE.sm))
+        main.grid(row=0, column=0, sticky="nsew")
+        main.columnconfigure(0, weight=1)
+        self._build_header(main, saved)
         self.settings = SettingsPanel(main, saved, on_test=self.test_connection, on_zoom=self.zoom_text,
                                       larger_ui=self.larger_ui, on_larger_ui=self.apply_ui_size,
-                                      announce=self.status_set)
+                                      announce=self.status_set, appearance=self.appearance,
+                                      on_appearance=self.set_appearance)
         tabs = self.tabs = ttk.Notebook(main, style="App.TNotebook")
-        tabs.pack(fill="both", expand=True, pady=(10, 8))
-        self.summary_tab = SummaryTab(tabs, self.fonts, self.video_length, self.open_video_at, self.open_video)
-        self.transcript_tab = TranscriptTab(tabs, self.fonts, self.video_length, self.open_video_at)
+        tabs.grid(row=2, column=0, sticky="nsew", pady=(SPACE.md, 0))
+        main.rowconfigure(2, weight=1)
+        self.summary_tab = SummaryTab(tabs, self.fonts, self.video_length, self.open_video_at, self.open_video,
+                                      on_paste=self.paste_link_box)
+        self.transcript_tab = TranscriptTab(tabs, self.fonts, self.video_length, self.open_video_at,
+                                            find_key=osc.accel("F"))
         self.ask_tab = AskTab(tabs, self.fonts, self.video_length, self.open_video_at, self.ask, self.clear_questions)
-        tabs.add(self.summary_tab.box, text="Summary")
+        tabs.add(self.summary_tab.frame, text="Summary")
         tabs.add(self.transcript_tab.frame, text="Transcript")
-        tabs.add(self.ask_tab.frame, text="Ask Video")
+        tabs.add(self.ask_tab.frame, text="Ask video")
         for box in (self.summary_tab.box, self.transcript_tab.box, self.ask_tab.box):
-            box.bind("<Control-MouseWheel>", lambda e: self.zoom_text(1 if e.delta > 0 else -1))
-            box.bind("<Control-Button-4>", lambda _e: self.zoom_text(1))     # Linux
-            box.bind("<Control-Button-5>", lambda _e: self.zoom_text(-1))
+            osc.bind_zoom_wheel(box, self.zoom_text)
         self.ask_tab.show([])
-        self._build_bottom(main, saved, tabs)
-        for key in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
-            root.bind(key, lambda _e: self.zoom_text(1))
-        for key in ("<Control-minus>", "<Control-KP_Subtract>"):
-            root.bind(key, lambda _e: self.zoom_text(-1))
-        root.bind("<Control-0>", lambda _e: self.zoom_text(0))
-        for key in ("<Control-f>", "<Control-F>"):
-            root.bind(key, self.open_find)
-        root.bind("<Escape>", lambda _e: self.stop())
+        self._build_export_row(main, saved)
+        self._build_status_bar(root)
 
-    def _build_link_row(self, main):
-        row = ttk.Frame(main)
-        row.pack(fill="x")
-        ttk.Label(row, text="Video Link:").pack(side="left")
+    def _build_header(self, main, saved):
+        """The video link row and the style row. Their names share one column, so the boxes
+        line up; Summarize is the window's one primary (accent) button."""
+        head = ttk.Frame(main)
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(1, weight=1)
+        ttk.Label(head, text="Video link").grid(row=0, column=0, sticky="w", padx=(0, SPACE.sm))
         self.url = tk.StringVar()
-        entry = ttk.Entry(row, textvariable=self.url)
-        entry.pack(side="left", fill="x", expand=True, padx=6)
+        entry = self.link_entry = ttk.Entry(head, textvariable=self.url)
+        entry.grid(row=0, column=1, sticky="ew")
         entry.bind("<Return>", lambda _e: self.start())
         entry.focus_set()
         self.url.trace_add("write", lambda *_: self.on_link_changed())
-        self.recent_btn = ttk.Menubutton(row, text="Recent")
+        buttons = ttk.Frame(head)
+        buttons.grid(row=0, column=2, sticky="e", padx=(SPACE.xs, 0))
+        self.recent_btn = ttk.Menubutton(buttons, text="Recent")
         self.recent_menu = tk.Menu(self.recent_btn, tearoff=0, postcommand=self.fill_recent_menu)
         self.recent_btn["menu"] = self.recent_menu
-        self.recent_btn.pack(side="left", padx=(0, 6))
+        self.recent_btn.pack(side="left")
         Tooltip(self.recent_btn, "Open a video you summarized before, with its transcript, summaries "
                                  "and questions. No new download, no AI.")
-        self.paste_btn = ttk.Button(row, text="Paste", command=self.paste)
-        self.paste_btn.pack(side="left", padx=(0, 6))
-        Tooltip(self.paste_btn, "Paste the link from the clipboard. Bold when the clipboard holds "
-                                "a YouTube or Rumble link.")
-        self.go_btn = ttk.Button(row, text="Summarize", command=self.start, style="Bold.TButton")
-        self.go_btn.pack(side="left")
-        self.stop_btn = ttk.Button(row, text="Stop", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=(6, 0))
+        self.paste_btn = ttk.Button(buttons, text="Paste", command=self.paste)
+        self.paste_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.paste_btn, "Paste the link from the clipboard, without its tracking and playlist extras "
+                                f"({osc.accel('V', shift=True)}). Bold when the clipboard holds a YouTube "
+                                "or Rumble link.")
+        self.go_btn = ttk.Button(buttons, text="Summarize", command=self.start, style="Accent.TButton", width=12)
+        self.go_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.go_btn, "Download the captions and write the summary (Enter in the link box).")
+        self.stop_btn = ttk.Button(buttons, text="Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=(SPACE.xs, 0))
         Tooltip(self.stop_btn, "Stop what's running (Esc). Text written so far stays.")
 
-    def _build_style_row(self, main, saved):
-        row = self.style_row = ttk.Frame(main)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Label(row, text="Style:").pack(side="left")
+        row = self.style_row = ttk.Frame(head)   # (Settings is placed after this row)
+        ttk.Label(head, text="Style").grid(row=1, column=0, sticky="w", padx=(0, SPACE.sm), pady=(SPACE.xs, 0))
+        row.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(SPACE.xs, 0))
         saved_styles = saved.get("custom_styles")
         self.custom_styles = ([st for st in saved_styles if isinstance(st, dict)]
                               if isinstance(saved_styles, list) else [])
         apply_custom_styles(self.custom_styles)
         self.style = tk.StringVar(value=choice_setting(saved.get("style"), STYLES, "Key Points"))
-        self.style_box = ttk.Combobox(row, textvariable=self.style, values=list(STYLES), state="readonly", width=18,
+        self.style_box = ttk.Combobox(row, textvariable=self.style, values=list(STYLES), state="readonly", width=20,
                                       postcommand=self.refresh_style_list)
-        self.style_box.pack(side="left", padx=(4, 8))
+        self.style_box.pack(side="left")
         self.style_box.bind("<<ComboboxSelected>>", lambda _e: self.on_style_selected())
         self.regen_btn = ttk.Button(row, text="Regenerate", command=self.regenerate, state="disabled")
-        self.regen_btn.pack(side="left")
-        Tooltip(self.regen_btn, "Write the chosen style again from the same transcript, without downloading it again.")
-        edit_btn = ttk.Button(row, text="Edit Styles...", command=lambda: StyleEditor(self))
-        edit_btn.pack(side="left", padx=(6, 0))
+        self.regen_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.regen_btn, "Write the chosen style again from the same transcript, without downloading "
+                                f"it again ({osc.accel('R')}).")
+        edit_btn = ttk.Button(row, text="Edit styles...", command=self.edit_styles)
+        edit_btn.pack(side="left", padx=(SPACE.xs, 0))
         Tooltip(edit_btn, "Add your own summary styles, with your own instructions for the AI.")
         self.settings_open = tk.BooleanVar(value=bool(saved.get("settings_open", True)))
-        self.settings_btn = ttk.Button(row, command=self.toggle_settings, width=14)
+        self.settings_btn = ttk.Button(row, command=self.toggle_settings, style="Subtle.TButton", width=14)
         self.settings_btn.pack(side="right")
-        Tooltip(self.settings_btn, "Show or hide the AI service, output folder and text size settings.")
+        Tooltip(self.settings_btn, "Show or hide the AI service, output folder, appearance and text size "
+                                   f"settings ({osc.accel('comma')}).")
         self.settings_summary = tk.StringVar()
-        ttk.Label(row, textvariable=self.settings_summary, foreground="#555555",
-                  anchor="e", width=1).pack(side="right", fill="x", expand=True, padx=(12, 8))
+        ttk.Label(row, textvariable=self.settings_summary, style="Muted.TLabel",
+                  anchor="e", width=1).pack(side="right", fill="x", expand=True, padx=(SPACE.md, SPACE.xs))
 
-    def _build_bottom(self, main, saved, tabs):
-        """The note and export row, then the status line. They are packed at the bottom
-        before the tabs so they always keep their space; the buttons are packed before
-        the note name so a narrow window can't push them out."""
-        grey = self.ttk_style.lookup("TFrame", "background") or self.root.cget("background")
-        self.status = tk.StringVar(value="Paste a YouTube or Rumble link and click Summarize.")
-        status_label = tk.Label(main, textvariable=self.status, height=2, anchor="nw", justify="left",
-                                width=1, background=grey)
-        status_label.pack(side="bottom", fill="x", before=tabs, pady=(6, 0))
-        status_label.bind("<Configure>", lambda e: status_label.configure(wraplength=max(50, e.width - 4)))
+    def _build_export_row(self, main, saved):
+        """The note name, what to include, and Copy / Export Markdown / Open folder. The buttons
+        are packed first so a narrow window can't push them out."""
         row = ttk.Frame(main)
-        row.pack(side="bottom", fill="x", before=tabs)
-        open_btn = ttk.Button(row, text="Open Folder", command=self.open_output_dir)
-        open_btn.pack(side="right", padx=(6, 0))
+        row.grid(row=3, column=0, sticky="ew", pady=(SPACE.sm, 0))
+        open_btn = ttk.Button(row, text="Open folder", command=self.open_output_dir, style="Subtle.TButton")
+        open_btn.pack(side="right", padx=(SPACE.xs, 0))
         Tooltip(open_btn, "Open the folder of the note you just exported (or the output folder).")
-        ttk.Button(row, text="Export Markdown", command=self.export_markdown).pack(side="right")
+        export_btn = ttk.Button(row, text="Export Markdown", command=self.export_markdown)
+        export_btn.pack(side="right")
+        Tooltip(export_btn, f"Save the note as a Markdown file ({osc.accel('S')}), and as a PDF too if "
+                            "Also save PDF is ticked.")
         copy_btn = ttk.Button(row, text="Copy", command=self.copy_summary)
-        copy_btn.pack(side="right", padx=(0, 6))
-        Tooltip(copy_btn, "Copy the note to the clipboard as Markdown, with what's ticked.")
+        copy_btn.pack(side="right", padx=(0, SPACE.xs))
+        Tooltip(copy_btn, f"Copy the note to the clipboard as Markdown, with what's ticked "
+                          f"({osc.accel('C', shift=True)}).")
         self.include_qa = tk.BooleanVar(value=bool(saved.get("include_qa", True)))
-        ttk.Checkbutton(row, text="Q&A", variable=self.include_qa).pack(side="right", padx=(0, 14))
+        ttk.Checkbutton(row, text="Q&A", variable=self.include_qa).pack(side="right", padx=(0, SPACE.md))
         self.include_transcript = tk.BooleanVar(value=bool(saved.get("include_transcript", True)))
-        ttk.Checkbutton(row, text="Transcript", variable=self.include_transcript).pack(side="right", padx=(0, 8))
+        ttk.Checkbutton(row, text="Transcript", variable=self.include_transcript).pack(side="right", padx=(0, SPACE.sm))
         self.front_matter = tk.BooleanVar(value=bool(saved.get("front_matter", True)))
-        yaml_check = ttk.Checkbutton(row, text="Note Properties (YAML)", variable=self.front_matter)
-        yaml_check.pack(side="right", padx=(0, 8))
+        yaml_check = ttk.Checkbutton(row, text="Note properties (YAML)", variable=self.front_matter)
+        yaml_check.pack(side="right", padx=(0, SPACE.sm))
         Tooltip(yaml_check, "Start the note with properties (title, channel, link, dates, tags) "
                             "for Obsidian and similar apps.")
-        ttk.Label(row, text="Include:").pack(side="right", padx=(16, 6))
-        ttk.Label(row, text="Note Name:").pack(side="left")
+        ttk.Label(row, text="Include", style="Muted.TLabel").pack(side="right", padx=(SPACE.lg, SPACE.sm))
+        ttk.Label(row, text="Note name").pack(side="left")
         self.note_name = tk.StringVar()
-        # Grey like a filled-in field (it's filled in for you), white while you edit it. A
-        # classic Tk box, because the Windows theme won't colour its own boxes; the coloured
-        # focus ring makes its border match the other boxes.
-        note_entry = tk.Entry(row, textvariable=self.note_name, relief="flat", borderwidth=3,
-                              background=grey, highlightthickness=1, highlightbackground="#a0a6ad",
-                              highlightcolor=LINK_COLOR, font=tkfont.nametofont("TkTextFont"), width=12)
-        note_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        note_entry.bind("<FocusIn>", lambda _e: note_entry.configure(background="white"))
-        note_entry.bind("<FocusOut>", lambda _e: note_entry.configure(background=grey))
+        # filled in by the program: grey like a filled-in field, white while you edit it
+        note_entry = ttk.Entry(row, textvariable=self.note_name, style="Filled.TEntry", width=12)
+        note_entry.pack(side="left", fill="x", expand=True, padx=(SPACE.sm, 0))
         Tooltip(note_entry, "Suggested by the AI and used for the folder and file names. You can edit it.")
 
-    def setup_tab_style(self, style):
-        """Tabs that are easy to see: larger, grey when not selected, and white, bold and
-        outlined in blue for the one you're on. The tab shape comes from Tk's 'clam' theme,
-        because the Windows theme draws its own tabs and ignores colours."""
-        self.tab_font = tkfont.nametofont("TkDefaultFont").copy()
-        size = self.tab_font.actual("size")
-        self.tab_font.configure(size=size + (1 if size > 0 else -1))  # one point larger
-        self.tab_font_bold = self.tab_font.copy()
-        self.tab_font_bold.configure(weight="bold")
-        try:
-            style.element_create("App.Notebook.tab", "from", "clam")
-            style.layout("App.TNotebook.Tab", [("App.Notebook.tab", {"sticky": "nswe", "children": [
-                ("Notebook.padding", {"sticky": "nswe", "children": [
-                    ("Notebook.focus", {"sticky": "nswe", "children": [  # keyboard focus outline
-                        ("Notebook.label", {"sticky": ""})]})]})]})])
-        except tk.TclError:
-            pass  # keep the standard tabs (still bigger and bold)
-        style.configure("App.TNotebook", tabmargins=(2, 6, 2, 0))
-        style.configure("App.TNotebook.Tab", padding=(18, 6), font=self.tab_font,
-                        background=TAB_COLOR, lightcolor=TAB_COLOR, darkcolor=TAB_BORDER,
-                        bordercolor=TAB_BORDER, foreground="#333333")
-        style.map("App.TNotebook.Tab",
-                  background=[("selected", "white"), ("active", TAB_HOVER)],
-                  lightcolor=[("selected", "white"), ("active", TAB_HOVER)],
-                  darkcolor=[("selected", LINK_COLOR)],
-                  bordercolor=[("selected", LINK_COLOR)],
-                  foreground=[("selected", "black")],
-                  font=[("selected", self.tab_font_bold)],
-                  expand=[("selected", (2, 3, 2, 0))])
+    def _build_status_bar(self, root):
+        """The status line along the bottom of the window, with a progress bar while a job runs."""
+        bar = ttk.Frame(root, style="Status.TFrame", padding=(SPACE.md, SPACE.xxs + 1))
+        bar.grid(row=2, column=0, sticky="ew")
+        ttk.Frame(root, style="Divider.TFrame", height=SIZE.border).grid(row=1, column=0, sticky="ew")
+        bar.columnconfigure(0, weight=1)
+        self.status = tk.StringVar(value="Paste a YouTube or Rumble link and click Summarize.")
+        label = ttk.Label(bar, textvariable=self.status, style="Status.TLabel", anchor="w", justify="left")
+        label.grid(row=0, column=0, sticky="ew")
+        label.bind("<Configure>", lambda e: label.configure(wraplength=max(50, e.width - 4)))
+        self.progress = ttk.Progressbar(bar, mode="indeterminate", length=140)
+        self.progress_shown = False
+
+    def show_progress(self, busy):
+        """The progress bar in the status bar moves while a job runs."""
+        if busy and not self.progress_shown:
+            self.progress.grid(row=0, column=1, sticky="e", padx=(SPACE.md, 0))
+            self.progress.start(15)
+        elif not busy and self.progress_shown:
+            self.progress.stop()
+            self.progress.grid_remove()
+        self.progress_shown = busy
 
     # ======================================================================
     # Settings, text size
     # ======================================================================
     def current_settings(self):
-        return {**self.settings.saved(), "style": self.style.get(),
+        if self.root.state() == "normal":   # where the window is, for next time (not while maximized)
+            self.window_place = self.root.geometry()
+        return {**self.settings.saved(), "style": self.style.get(), "appearance": self.appearance.get(),
+                "window": getattr(self, "window_place", None), "maximized": self.root.state() == "zoomed",
                 "include_transcript": bool(self.include_transcript.get()),
                 "include_qa": bool(self.include_qa.get()), "front_matter": bool(self.front_matter.get()),
                 "custom_styles": self.custom_styles, "settings_open": bool(self.settings_open.get()),
@@ -358,10 +370,10 @@ class App:
     def show_settings(self, show):
         self.settings_open.set(show)
         if show:
-            self.settings.frame.pack(fill="x", pady=(8, 0), after=self.style_row)
+            self.settings.frame.grid(row=1, column=0, sticky="ew", pady=(SPACE.md, 0))
         else:
-            self.settings.frame.pack_forget()
-        self.settings_btn.configure(text=("Hide Settings" if show else "Show Settings"))
+            self.settings.frame.grid_remove()
+        self.settings_btn.configure(text=("Hide settings" if show else "Show settings"))
         self.update_settings_summary()
 
     def toggle_settings(self):
@@ -372,7 +384,7 @@ class App:
         self.settings_summary.set("" if self.settings_open.get() else self.settings.summary_text())
 
     def apply_text_size(self):
-        """Set the reading text (Summary, Transcript, Ask Video) to self.text_size points."""
+        """Set the reading text (Summary, Transcript, Ask video) to self.text_size points."""
         size = self.text_size
         for name, extra, weight in (("text", 0, "normal"), ("bold", 0, "bold"), ("heading", 2, "bold"),
                                     ("title", 5, "bold"), ("code", -1, "normal")):
@@ -389,7 +401,8 @@ class App:
             self.text_size = size
             self.apply_text_size()
             self.schedule_save()
-            self.status.set(f"Text Size: {size} pt (Ctrl+plus / Ctrl+minus, Ctrl+0 for normal).")
+            mod = osc.MOD_LABEL
+            self.status.set(f"Text size: {size} pt ({mod}+plus / {mod}+minus, {mod}+0 for normal).")
         return "break"
 
     def apply_ui_size(self):
@@ -397,13 +410,36 @@ class App:
         step = 1 if self.larger_ui.get() else 0
         for name, size in self.ui_fonts.items():
             tkfont.nametofont(name).configure(size=size + step if size > 0 else size - step)
-        base = tkfont.nametofont("TkDefaultFont").actual("size")
-        self.bold_button_font.configure(size=base, weight="bold")
-        self.tab_font.configure(size=base + 1)
-        self.tab_font_bold.configure(size=base + 1, weight="bold")
+        theme.sync_fonts()   # the bold, caption, heading and tab fonts follow
+        theme.apply(self.root, self.dark)   # and the check boxes and arrows, sized from the text
 
     def status_set(self, text):
         self.status.set(text)
+
+    # ----- light and dark -----
+    def set_appearance(self, mode=None):
+        """Appearance: "system", "light" or "dark" (from Settings or View > Appearance)."""
+        if mode:
+            self.appearance.set(mode)
+        self.apply_dark(theme.resolve(self.appearance.get()))
+        names = dict(APPEARANCES)
+        self.status.set(f"Appearance: {names.get(self.appearance.get(), 'System')}.")
+
+    def apply_dark(self, dark):
+        if dark != self.dark:
+            self.dark = dark
+            theme.apply(self.root, dark)
+
+    def check_system_appearance(self):
+        """With Appearance set to System, follow the computer when it switches between light
+        and dark. The check runs programs on Linux and macOS, so it runs in the background."""
+        if self.appearance.get() == "system":
+            self.jobs.start_side_job(lambda post, _token: post("system_dark", osc.system_is_dark()))
+        self.root.after(SYSTEM_CHECK_MS, self.check_system_appearance)
+
+    def on_system_dark(self, dark):
+        if self.appearance.get() == "system":
+            self.apply_dark(dark)
 
     # ======================================================================
     # The video shown
@@ -478,6 +514,9 @@ class App:
             return
         if url != self.url.get():
             self.url.set(url)  # a link typed or pasted with Ctrl+V is cleaned too
+        if not is_video_link(url):
+            dialogs.showinfo("Not a Video Link", NOT_A_VIDEO_LINK)
+            return
         self.run_job(url, video_key(url), TEMPERATURE)
 
     def regenerate(self):
@@ -566,20 +605,26 @@ class App:
             self.root.title(f"Working... — {APP_NAME}")
             self.set_step(f"Checking {self.job_label()}")
             self.tick()
+            self.root.configure(cursor="watch")
         else:
+            self.root.configure(cursor="")
             self.go_btn.configure(text="Summarize", state="normal")
             self.recent_btn.configure(state="normal")
             self.stop_btn.configure(state="disabled")
             self.regen_btn.configure(state="normal" if self.video else "disabled")
             self.root.title(APP_NAME)
         self.ask_tab.set_ready(bool(self.video and self.video.text) and not busy)
+        self.show_progress(busy)
         self.update_button_styles()
+        if hasattr(self, "menus"):
+            self.menus.update_state()
 
     def update_button_styles(self):
-        """Bold Stop while something is running, and bold Regenerate once a summary is done."""
-        self.stop_btn.configure(style="Bold.TButton" if self.busy else "TButton")
+        """Stop in bold while something is running, and Regenerate in bold once a summary is done
+        (the likely next action; Summarize stays the one primary button)."""
+        self.stop_btn.configure(style="Emphasis.TButton" if self.busy else "TButton")
         done = not self.busy and self.summary_done and self.summary is not None
-        self.regen_btn.configure(style="Bold.TButton" if done else "TButton")
+        self.regen_btn.configure(style="Emphasis.TButton" if done else "TButton")
 
     def job_label(self):
         """The running (or last) job's service, for messages about it."""
@@ -621,7 +666,7 @@ class App:
         bold = (0 < len(text) < 300 and "\n" not in text and is_video_link(text)
                 and clean_link(text) != clean_link(self.url.get()))
         try:
-            self.paste_btn.configure(style="Bold.TButton" if bold else "TButton")
+            self.paste_btn.configure(style="Emphasis.TButton" if bold else "TButton")
             self.root.after(500 if seq is not None else 1500, self.watch_clipboard)
         except tk.TclError:
             pass  # the window is closing
@@ -689,7 +734,7 @@ class App:
         else:
             took = self.elapsed()
             self.set_busy(False)
-            self.status.set(f"Done in {took}. {self.status_note}{cut} Note Name: {done.note_name}")
+            self.status.set(f"Done in {took}. {self.status_note}{cut} Note name: {done.note_name}")
 
     def on_translation_part(self, partial):
         if self.video:
@@ -709,7 +754,7 @@ class App:
             self.transcript_tab.show(video)
         self.remember(key, new_work=True)
         self.status.set(f"Done in {took}. Transcript translated from {video.language}. "
-                        f"Note Name: {self.note_name.get()}")
+                        f"Note name: {self.note_name.get()}")
 
     def on_translation_failed(self, problem):
         self.set_busy(False)
@@ -762,7 +807,7 @@ class App:
 
     def on_test_done(self, value):
         endpoint, models, error, claude_info = value
-        self.settings.test_btn.configure(text="Test Connection", state="normal")
+        self.settings.test_btn.configure(text="Test connection", state="normal")
         name = endpoint.label
         if error:
             self.status.set(f"Couldn't connect to {name}.")
@@ -776,7 +821,7 @@ class App:
         """A message from a job couldn't be shown: stop the job and say what happened."""
         try:
             if kind == "test_done":
-                self.settings.test_btn.configure(text="Test Connection", state="normal")
+                self.settings.test_btn.configure(text="Test connection", state="normal")
             elif self.busy:
                 self.jobs.stop()
                 self.set_busy(False)
@@ -788,7 +833,7 @@ class App:
         except Exception:
             log.exception("Couldn't report an error")
 
-    # ----- Test Connection results -----
+    # ----- Test connection results -----
     def show_test_result(self, endpoint, models):
         name, preset = endpoint.label, endpoint.preset
         if preset.get("auto_filter"):
@@ -881,8 +926,9 @@ class App:
             self.last_style[key] = kept.style
         return True
 
-    def fill_recent_menu(self):
-        menu = self.recent_menu
+    def fill_recent_menu(self, menu=None):
+        """The Recent button's list (or the one in the Video menu)."""
+        menu = menu or self.recent_menu
         menu.delete(0, "end")
         entries = recent_videos()
         if not entries:
@@ -957,10 +1003,12 @@ class App:
 
     def clear_recent(self):
         count = len(kept_video_files())   # from the folder: a damaged index can't hide them
-        if not count or not messagebox.askyesno(
-                "Clear Recent Videos?",
+        if not count or not dialogs.confirm(
+                "Clear Recent Videos",
                 f"Delete the {count} kept video{'s' if count != 1 else ''} from this PC?\n\n"
-                "Their transcripts, summaries and questions are removed. Notes you exported are not affected."):
+                "Their transcripts, summaries and questions are removed. Notes you exported are not "
+                "affected. This can't be undone.", f"Delete {count} video{'s' if count != 1 else ''}",
+                danger=True):
             return
         forget_videos()
         # Forget them in this session too, or the next save would write them back. The video
@@ -1015,8 +1063,8 @@ class App:
         else:  # no summary yet (stopped, or still working): start with the video's details
             meta = "  ·  ".join(x for x in ((f"Published {video.date}" if video and video.date else ""),
                                            (video.channel if video else "")) if x)
-            md = (f"# {escape_html(title)}\n\n" + (f"{escape_html(meta)}\n\n" if meta else "")
-                  + (f"<{url}>\n" if url else ""))
+            md = (f"# {escape_plain(title)}\n\n" + (f"{escape_plain(meta)}\n\n" if meta else "")
+                  + (f"<{url}>\n" if url and re.fullmatch(r"https?://[^\s<>]+", url) else ""))
         if include_qa and video:
             questions = AskTab.markdown(self.qa.get(video.key, []), url, video.duration)
             if questions:
@@ -1057,10 +1105,11 @@ class App:
                      with_style_suffix(shorten_title(self.video.title), self.current_style))
         self.note_name.set(file_name)
         target = note_path(self.video, base, file_name)
-        if target.exists() and not messagebox.askyesno(
-                "Replace Note?",
+        if target.exists() and not dialogs.confirm(
+                "Replace Note",
                 f"A note with this name already exists:\n\n{target}\n\n"
-                "Replace it? (Choose No, change the Note Name and export again to keep both.)"):
+                "Replace it? To keep both, choose Cancel, change the note name and export again.",
+                "Replace note", danger=True):
             return
         transcript, qa = self.include_transcript.get(), self.include_qa.get()
         image = {}
@@ -1083,7 +1132,7 @@ class App:
             self.root.update_idletasks()
             if self.save_pdf(md_path, image.get("ref"), transcript, qa):
                 saved += " and its PDF"
-        self.status.set(f"Exported {saved}. Click Open Folder to see it.")
+        self.status.set(f"Exported {saved}. Click Open folder to see it.")
         play_ding()  # the note is written
 
     def save_pdf(self, md_path, image_ref, transcript, qa):
@@ -1114,7 +1163,96 @@ class App:
             dialogs.showinfo("Folder Doesn't Exist Yet",
                              f"{folder}\n\nIt will be created the first time you export a note.")
             return
-        open_in_file_manager(folder)
+        osc.open_file(folder)
+
+    # ======================================================================
+    # Commands for the menus and shortcuts
+    # ======================================================================
+    def _bind_keys(self):
+        """Shortcuts, with Ctrl on Windows and Linux and Cmd on macOS (conventions.py)."""
+        root = self.root
+        for key in ("plus", "equal", "KP_Add"):
+            root.bind(f"<{osc.MOD}-{key}>", lambda _e: self.zoom_text(1))
+        for key in ("minus", "KP_Subtract"):
+            root.bind(f"<{osc.MOD}-{key}>", lambda _e: self.zoom_text(-1))
+        root.bind(f"<{osc.MOD}-0>", lambda _e: self.zoom_text(0))
+        osc.bind_shortcut(root, "f", self.open_find)
+        osc.bind_shortcut(root, "s", self.export_markdown)
+        osc.bind_shortcut(root, "c", self.copy_summary, shift=True)
+        osc.bind_shortcut(root, "v", self.paste_link_box, shift=True)
+        osc.bind_shortcut(root, "r", self.regenerate)
+        osc.bind_shortcut(root, "l", self.focus_link)
+        osc.bind_shortcut(root, "comma", self.open_settings)
+        # Ctrl+Enter summarizes, except while typing in a text box (where Enter is a new line)
+        osc.bind_shortcut(root, "Return", lambda: None if isinstance(root.focus_get(), tk.Text) else self.start())
+        for number in range(3):
+            root.bind(f"<{osc.MOD}-Key-{number + 1}>", lambda _e, n=number: self.select_tab(n))
+        if not osc.IS_WIN:   # Windows closes with Alt+F4, which the system handles
+            osc.bind_shortcut(root, "q", self.on_close)
+        root.bind("<F1>", lambda _e: self.open_readme())
+        install_edit_menus(root)   # right-click in text boxes and fields
+        root.bind("<Escape>", lambda _e: self.stop())
+
+    def focus_link(self):
+        self.link_entry.focus_set()
+        self.link_entry.select_range(0, "end")
+
+    def paste_link_box(self):
+        """Paste the link from the clipboard into the link box (the empty Summary tab's button too)."""
+        self.paste()
+        self.focus_link()
+
+    def select_tab(self, index):
+        """Ctrl+1, 2, 3: Summary, Transcript, Ask video (with the keyboard in the question box)."""
+        self.tabs.select(index)
+        if index == 2:
+            self.ask_tab.entry.focus_set()
+
+    def open_settings(self):
+        """Settings (Ctrl+, or Cmd+,): show the Settings card and put the keyboard on its first box."""
+        self.show_settings(True)
+        self.settings.service_box.focus_set()
+
+    def edit_styles(self):
+        StyleEditor(self)
+
+    def check_setup(self):
+        """Help > Check Setup: the --doctor checks, in the background (they run other programs)."""
+        self.status.set("Checking the setup (Python, yt-dlp, the JavaScript runtime, fpdf2, Claude Code)...")
+        self.jobs.start_side_job(run_doctor)
+
+    def on_doctor_done(self, results):
+        failed = [r for r in results if r[0] == "FAIL"]
+        lines = []
+        for status, what, details in results:
+            mark = {"OK": "✓", "WARN": "!", "FAIL": "✗"}.get(status, "·")
+            lines.append(f"{mark}  {status}  {what}")
+            lines += [f"      {line}" for line in details.splitlines()]
+        self.status.set("Setup checked: " + ("something needs fixing (see the message)." if failed else
+                                             "everything the program needs is there."))
+        show = dialogs.showerror if failed else dialogs.showinfo
+        show("Check Setup", "\n".join(lines))
+
+    def show_about(self):
+        dialogs.showinfo(f"About {APP_NAME.split(' v')[0]}",
+                         f"{APP_NAME}\n\nSummarizes YouTube and Rumble videos from their captions with the "
+                         "AI you choose, and saves the result as a Markdown note.\n\n"
+                         f"Settings, recent videos and the log are kept in:\n{LOG_FILE.parent}\n\n"
+                         "MIT License. Built on yt-dlp, curl_cffi, Pillow and fpdf2; the window uses Tkinter.")
+
+    def open_readme(self):
+        readme = program_folder() / "README.md"
+        if readme.is_file():
+            osc.open_file(readme)
+        else:
+            dialogs.showinfo("Read Me", f"The README isn't next to the program ({readme}). It comes with "
+                                        "the program's download.")
+
+    def open_log(self):
+        if LOG_FILE.is_file():
+            osc.open_file(LOG_FILE)
+        else:
+            dialogs.showinfo("Log File", f"There's no log file yet. It will be kept here:\n{LOG_FILE}")
 
     def on_close(self):
         if self.busy and self.jobs.token is not None:

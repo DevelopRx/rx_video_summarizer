@@ -1,4 +1,4 @@
-"""The three tabs: Summary, Transcript and Ask Video. Each owns its widgets and knows how to
+"""The three tabs: Summary, Transcript and Ask video. Each owns its widgets and knows how to
 show things; the window (app.py) decides what to show and when."""
 import io
 import re
@@ -6,11 +6,13 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..captions import fmt_ts, time_link
-from ..export import escape_html, escape_html_md, links_for_times
+from ..export import links_for_times
+from ..mdtext import escape_html_md, escape_plain
 from ..links import url_at
 from .markdown_view import MarkdownWriter, markdown_from_box
 from .reading import clickable_times, hand_cursor, reading_box
-from .widgets import FIND_LIMIT, LINK_COLOR, TagTooltip, Tooltip
+from .tokens import SPACE
+from .widgets import FIND_LIMIT, TagTooltip, Tooltip
 
 try:  # optional: Tkinter can't show JPEG thumbnails without Pillow
     from PIL import Image, ImageTk
@@ -18,15 +20,51 @@ except ImportError:
     Image = ImageTk = None
 
 
-class SummaryTab:
+def empty_state(parent, title, text, action=None):
+    """What a view shows while there's nothing in it: a heading, one sentence on what goes
+    here, and the action that fills it, if there is one: action = (label, command)."""
+    frame = ttk.Frame(parent, style="Card.TFrame")
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(0, weight=2)
+    frame.rowconfigure(4, weight=3)
+    ttk.Label(frame, text=title, style="EmptyTitle.TLabel").grid(row=1, column=0, pady=(0, SPACE.xs))
+    note = ttk.Label(frame, text=text, style="Empty.TLabel", justify="center", wraplength=460)
+    note.grid(row=2, column=0, padx=SPACE.xl)
+    if action:
+        ttk.Button(frame, text=action[0], command=action[1], style="Emphasis.TButton").grid(
+            row=3, column=0, pady=(SPACE.md, 0))
+    return frame
+
+
+class _Stack:
+    """A reading box with an empty state in the same place: one of them is shown."""
+
+    def _stack(self, parent, box, empty):
+        box.grid(row=0, column=0, sticky="nsew")
+        empty.grid(row=0, column=0, sticky="nsew")
+        parent.rowconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=1)
+        self._empty = empty
+
+    def show_empty(self, empty):
+        (self._empty if empty else self.box.frame).tkraise()
+
+
+class SummaryTab(_Stack):
     """The video's title, date, link and thumbnail, then the summary, shown as it's written."""
 
-    def __init__(self, notebook, fonts, video_length, on_time, on_open_video):
+    def __init__(self, notebook, fonts, video_length, on_time, on_open_video, on_paste=None):
         self.on_open_video = on_open_video
-        box = self.box = reading_box(notebook, fonts, 8, on_time)
-        box.tag_configure("title", font=fonts["title"], spacing3=2)
-        box.tag_configure("link", foreground=LINK_COLOR, underline=True, spacing3=10)
-        box.tag_configure("thumb", spacing1=4, spacing3=14)
+        self.frame = ttk.Frame(notebook)
+        box = self.box = reading_box(self.frame, fonts, 8, on_time, extra_tags=lambda b, p: b.tag_configure(
+            "link", foreground=p.accent_text))
+        self._stack(self.frame, box, empty_state(
+            self.frame, "No summary yet", "Paste a YouTube or Rumble link above and click Summarize. "
+            "The summary appears here as it's written.", ("Paste link", on_paste) if on_paste else None))
+        self.show_empty(True)
+        box.tag_configure("title", font=fonts["title"], spacing3=SPACE.xxs)
+        box.tag_configure("link", underline=True, spacing3=SPACE.sm)
+        box.tag_configure("thumb", spacing1=SPACE.xxs, spacing3=SPACE.md)
         for tag in ("link", "thumb"):
             box.tag_bind(tag, "<Button-1>", lambda _e: self.on_open_video())
             hand_cursor(box, tag)
@@ -39,16 +77,19 @@ class SummaryTab:
     def clear(self):
         self.box.delete("1.0", "end")
         self.head_buf = None
+        self.show_empty(True)
 
     def has_text(self):
         return bool(self.box.get("1.0", "end-1c").strip())
 
     def note(self, text):
         """A grey note at the end."""
+        self.show_empty(False)
         self.box.insert("end", text, "muted")
         self.box.see("end")
 
     def _header(self, video):
+        self.show_empty(False)
         box = self.box
         box.insert("end", video.title + "\n", "title")
         meta = "  ·  ".join(x for x in (f"Published {video.date}" if video.date else "", video.channel) if x)
@@ -125,34 +166,46 @@ class SummaryTab:
         return markdown_from_box(self.box, url, image_md)
 
 
-class TranscriptTab:
+class TranscriptTab(_Stack):
     """The transcript in timestamped paragraphs, with the creator's chapters and Find."""
 
-    def __init__(self, notebook, fonts, video_length, on_time):
+    def __init__(self, notebook, fonts, video_length, on_time, find_key="Ctrl+F"):
         self.fonts, self.video_length = fonts, video_length
         frame = self.frame = ttk.Frame(notebook)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        stack = ttk.Frame(frame)
+        stack.grid(row=0, column=0, sticky="nsew")
         find_row = ttk.Frame(frame)
-        find_row.pack(side="bottom", fill="x", pady=(6, 0))
-        box = self.box = reading_box(frame, fonts, 6, on_time)
-        box.pack(fill="both", expand=True)
-        ttk.Label(find_row, text="Find:").pack(side="left")
+        find_row.grid(row=1, column=0, sticky="ew", pady=(SPACE.xs, 0))
+
+        def colours(b, p):
+            b.tag_configure("found", background=p.find, foreground=p.text)
+            b.tag_configure("found_cur", background=p.find_current, foreground=p.text)
+            b.tag_configure("chapter", foreground=p.accent_text)
+
+        box = self.box = reading_box(stack, fonts, 6, on_time, extra_tags=colours)
+        self._stack(stack, box, empty_state(
+            stack, "No transcript yet", "The transcript appears here in timestamped paragraphs, with the "
+            "video's chapters, once a video is summarized or opened from Recent."))
+        self.show_empty(True)
+        ttk.Label(find_row, text="Find").pack(side="left")
         self.find_text = tk.StringVar()
         self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=30)
-        self.find_entry.pack(side="left", padx=(4, 6))
-        Tooltip(self.find_entry, "Search the transcript (Ctrl+F). Enter: next match. Shift+Enter: previous match.")
+        self.find_entry.pack(side="left", padx=(SPACE.xs, SPACE.xs))
+        Tooltip(self.find_entry, f"Search the transcript ({find_key}). Enter: next match. "
+                                 "Shift+Enter: previous match.")
         self.find_entry.bind("<Return>", lambda _e: self.find_next(1))
         self.find_entry.bind("<Shift-Return>", lambda _e: self.find_next(-1))
         ttk.Button(find_row, text="Previous", command=lambda: self.find_next(-1)).pack(side="left")
-        ttk.Button(find_row, text="Next", command=lambda: self.find_next(1)).pack(side="left", padx=(6, 0))
+        ttk.Button(find_row, text="Next", command=lambda: self.find_next(1)).pack(side="left", padx=(SPACE.xs, 0))
         self.find_count = tk.StringVar()
-        ttk.Label(find_row, textvariable=self.find_count, foreground="#555555").pack(side="left", padx=(10, 0))
+        ttk.Label(find_row, textvariable=self.find_count, style="Muted.TLabel").pack(side="left", padx=(SPACE.sm, 0))
         self.found, self.found_i = [], -1
         self.find_text.trace_add("write", lambda *_: self.find_all())
-        box.tag_configure("para", spacing3=6)
-        box.tag_configure("chapter", spacing1=10, spacing3=4)
+        box.tag_configure("para", spacing3=SPACE.xs)
+        box.tag_configure("chapter", spacing1=SPACE.sm, spacing3=SPACE.xxs)
         clickable_times(box, "chapter", on_time)
-        box.tag_configure("found", background="#fff176")
-        box.tag_configure("found_cur", background="#ffa726")
         self.state = None   # (header, paragraphs) shown, for the export
         self.key = None     # the video shown
         self.set_indent()
@@ -168,6 +221,7 @@ class TranscriptTab:
     def clear(self):
         self.box.delete("1.0", "end")
         self.state = self.key = None
+        self.show_empty(True)
         if self.find_text.get().strip():
             self.find_all(scroll=False)
 
@@ -193,6 +247,7 @@ class TranscriptTab:
         else:
             header, paras = f"Transcript in {language} (not translated)", original
         self.state, self.key = (header, paras), video.key
+        self.show_empty(False)
         box = self.box
         box.delete("1.0", "end")
         if header:
@@ -220,14 +275,15 @@ class TranscriptTab:
         if not self.state or not video:
             return ""
         header, paras = self.state
-        lines = [escape_html(header), ""] if header else []
+        lines = [escape_plain(header), ""] if header else []
         chapters = list(video.chapters)
         for t, text in paras:
             while chapters and chapters[0][0] <= t + 1:
                 _start, title = chapters.pop(0)
-                lines += [f"### {escape_html(title)}", ""]
+                lines += [f"### {escape_plain(title)}", ""]
             stamp = f"{time_link(fmt_ts(t), url_at(video.url, t))}  " if (len(paras) > 1 or t) and video.url else ""
-            lines += [f"{stamp}{escape_html(text)}", ""]   # captions can hold HTML: show it, never run it
+            # captions can hold HTML and Markdown images: show them as text, never run or load them
+            lines += [f"{stamp}{escape_plain(text)}", ""]
         return "\n".join(lines).strip()
 
     # ----- Find -----
@@ -293,19 +349,21 @@ class AskTab:
 
     def __init__(self, notebook, fonts, video_length, on_time, on_ask, on_clear):
         frame = self.frame = ttk.Frame(notebook)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
         row = ttk.Frame(frame)
-        row.pack(side="bottom", fill="x", pady=(6, 0))
         self.box = reading_box(frame, fonts, 6, on_time)
-        self.box.pack(fill="both", expand=True)
-        ttk.Label(row, text="Your Question:").pack(side="left")
-        clear_btn = ttk.Button(row, text="Clear", command=on_clear)
-        clear_btn.pack(side="right", padx=(6, 0))
+        self.box.grid(row=0, column=0, sticky="nsew")
+        row.grid(row=1, column=0, sticky="ew", pady=(SPACE.xs, 0))
+        ttk.Label(row, text="Your question").pack(side="left")
+        clear_btn = ttk.Button(row, text="Clear questions", command=on_clear)
+        clear_btn.pack(side="right", padx=(SPACE.xs, 0))
         Tooltip(clear_btn, "Forget the questions and answers about this video.")
-        self.ask_btn = ttk.Button(row, text="Ask", command=on_ask, state="disabled", style="Bold.TButton")
-        self.ask_btn.pack(side="right", padx=(6, 0))
+        self.ask_btn = ttk.Button(row, text="Ask", command=on_ask, state="disabled", style="Emphasis.TButton")
+        self.ask_btn.pack(side="right", padx=(SPACE.xs, 0))
         self.question = tk.StringVar()
         self.entry = ttk.Entry(row, textvariable=self.question)
-        self.entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.entry.pack(side="left", fill="x", expand=True, padx=(SPACE.xs, 0))
         self.entry.bind("<Return>", lambda _e: on_ask())
         Tooltip(self.entry, "Ask anything about the video and press Enter. Follow-up questions remember "
                             "the earlier ones.")
@@ -355,6 +413,6 @@ class AskTab:
             return ""
         parts = []
         for question, answer in history:
-            parts += [f"**Q: {escape_html(question)}**", "",
+            parts += [f"**Q: {escape_plain(question)}**", "",
                       links_for_times(escape_html_md(answer.text), url, video_length), ""]
         return "\n".join(parts).strip()

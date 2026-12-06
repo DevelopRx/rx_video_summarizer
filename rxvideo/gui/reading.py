@@ -1,21 +1,33 @@
-"""What the three reading boxes (Summary, Transcript, Ask Video) share: their look, clickable
-times, the hand cursor and a comfortable line length."""
-from tkinter.scrolledtext import ScrolledText
+"""What the three reading boxes (Summary, Transcript, Ask video) share: their look, clickable
+times, the hand cursor and a comfortable line length. Their colours follow light and dark mode."""
+from . import theme
+from .tokens import SIZE, SPACE
+from .widgets import READING_CHARS, ScrolledText
 
-from .widgets import LINK_COLOR, READING_CHARS
 
-
-def reading_box(parent, fonts, height, on_time):
+def reading_box(parent, fonts, height, on_time, extra_tags=None):
     """A scrolled text box for reading, with the Markdown tags and clickable [m:ss] times.
-    on_time(seconds) is called when a time is clicked."""
-    box = ScrolledText(parent, wrap="word", font=fonts["text"], padx=8, pady=8, height=height)
+    on_time(seconds) is called when a time is clicked. extra_tags(box, palette) colours a
+    box's own tags (Find matches, the video's link), again whenever the mode changes."""
+    box = ScrolledText(parent, wrap="word", font=fonts["text"], padx=SIZE.reading_pad,
+                       pady=SIZE.reading_pad, height=height)
     box.tag_configure("b", font=fonts["bold"])
-    box.tag_configure("h", font=fonts["heading"], spacing1=6, spacing3=2)
+    box.tag_configure("h", font=fonts["heading"], spacing1=SPACE.xs, spacing3=SPACE.xxs)
     box.tag_configure("code", font=fonts["code"])
-    box.tag_configure("muted", foreground="#777777")
-    box.tag_configure("meta", foreground="#555555")
-    box.tag_configure("you", font=fonts["bold"], spacing1=12, spacing3=4)
-    box.tag_configure("ts", foreground=LINK_COLOR, underline=True)
+    box.tag_configure("you", font=fonts["bold"], spacing1=SPACE.sm, spacing3=SPACE.xxs)
+    box.tag_configure("ts", underline=True)
+
+    def restyle(p):
+        theme.style_text(box, p)
+        box.tag_configure("muted", foreground=p.text_muted)
+        box.tag_configure("meta", foreground=p.text_muted)
+        box.tag_configure("code", background=p.surface_alt)
+        box.tag_configure("ts", foreground=p.accent_text)
+        if extra_tags:
+            extra_tags(box, p)
+
+    box._restyle = restyle
+    restyle(theme.palette)
     clickable_times(box, "ts", on_time)
     box.bind("<Configure>", lambda e: fit_reading_width(box, fonts["text"], e.width), add="+")
     return box
@@ -51,6 +63,6 @@ def fit_reading_width(box, font, width):
     is centred with wider side margins."""
     sample = "The quick brown fox jumps over the lazy dog. "
     most = int(font.measure(sample) / len(sample) * READING_CHARS)
-    pad = max(8, (width - most) // 2)
+    pad = max(SIZE.reading_pad, (width - most) // 2)
     if int(str(box.cget("padx"))) != pad:
         box.configure(padx=pad)

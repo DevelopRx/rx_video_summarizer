@@ -30,8 +30,28 @@ YOUTUBE_ID_RE = re.compile(
 RUMBLE_RE = re.compile(r"rumble\.com/(?:embed/(?:[0-9a-z]+\.)?|share/)?(v(?!ideos)[0-9a-z]+)(?=[-./?#]|$)", re.I)
 
 
+def _host(text):
+    """The host name of a link, lower case ('' if it has none): 'rumble.com', 'youtu.be'..."""
+    text = (text or "").strip()
+    try:
+        return (urllib.parse.urlsplit(text if "://" in text else "https://" + text).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _on(host, *domains):
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def is_youtube(url):
+    """True for a link on YouTube's own sites (youtube.com, youtu.be, youtube-nocookie.com)."""
+    return _on(_host(url), "youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
 def is_rumble(url):
-    return "rumble.com/" in (url or "").lower()
+    """True for a link on rumble.com, judged by the link's host: a link elsewhere that only
+    mentions rumble.com (in its path or query) is not a Rumble link."""
+    return "rumble.com" in (url or "").lower() and _on(_host(url), "rumble.com")
 
 
 def site_name(url):
@@ -41,9 +61,13 @@ def site_name(url):
 
 def is_video_link(text):
     """True for a YouTube or Rumble video link (or a bare YouTube video ID); not for a
-    channel, playlist or other page of those sites."""
-    youtube = re.search(r"youtu\.?be", text, re.I) and YOUTUBE_ID_RE.search(text)
-    return bool(youtube or RUMBLE_RE.search(text) or looks_like_video_id(text))
+    channel, playlist or other page of those sites, nor for a link to any other site."""
+    text = (text or "").strip()
+    if looks_like_video_id(text):
+        return True
+    if is_rumble(text):
+        return bool(RUMBLE_RE.search(text))
+    return is_youtube(text) and bool(YOUTUBE_ID_RE.search(text))
 
 
 def clean_link(text):
@@ -61,7 +85,7 @@ def clean_link(text):
             return text
         path = urllib.parse.urlsplit(text if "://" in text else "https://" + text).path
         return urllib.parse.urlunsplit(("https", "rumble.com", path, "", ""))
-    if re.search(r"youtu\.?be", text, re.I):
+    if is_youtube(text):
         key = video_key(text)
         if key != text:
             return f"https://www.youtube.com/watch?v={key}"

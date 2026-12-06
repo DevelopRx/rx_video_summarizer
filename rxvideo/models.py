@@ -176,7 +176,7 @@ class SummaryRequest:
 
 @dataclass(frozen=True)
 class QuestionRequest:
-    """Everything an Ask Video job needs, fixed when it starts."""
+    """Everything an Ask video job needs, fixed when it starts."""
     video: Video
     question: str
     history: tuple                # ((question, Answer), ...) asked before

@@ -154,7 +154,7 @@ def run_question(request, contexts, post, token):
 
 
 def run_test(endpoint, post, token):
-    """Test Connection: the models the server offers (Claude Code: its install and sign-in)."""
+    """Test connection: the models the server offers (Claude Code: its install and sign-in)."""
     try:
         if claude_code.is_claude_code(endpoint.server):
             info = claude_code.status(endpoint.server)
@@ -163,6 +163,16 @@ def run_test(endpoint, post, token):
             post("test_done", (endpoint, list_models(endpoint), None, None))
     except Exception as e:
         post("test_done", (endpoint, None, str(e), None))
+
+
+def run_doctor(post, token):
+    """Help > Check Setup: the --doctor checks (they run other programs, so not on the window's time)."""
+    from .. import compat
+    try:
+        post("doctor_done", compat.doctor())
+    except Exception as e:
+        log.warning("The setup check failed", exc_info=True)
+        post("doctor_done", [("FAIL", "The setup check itself", f"{type(e).__name__}: {e}")])
 
 
 class JobRunner:
@@ -190,7 +200,7 @@ class JobRunner:
         return token
 
     def start_side_job(self, function, *args):
-        """A job that isn't the running job (Test Connection): its messages always arrive."""
+        """A job that isn't the running job (Test connection): its messages always arrive."""
         def post(message, value=None):
             self.q.put((message, value, None))
 

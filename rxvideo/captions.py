@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from .config import PARAGRAPH_SECONDS, PAUSE_SECONDS
+from .mdtext import CodeFences
 
 LANG_NAMES = {
     "af": "Afrikaans", "ar": "Arabic", "bg": "Bulgarian", "bn": "Bengali", "ca": "Catalan",
@@ -188,17 +189,25 @@ TS_RE = re.compile(r"\[(\d{1,2}(?::\d{2}){1,2})\]")   # [12:34] or [1:02:03]
 
 
 _TIME = r"\d{1,2}(?::\d{2}){1,2}"
+# Times already in square brackets, anywhere in a line
 _TIME_FIXES = (
     # [12:34 - 13:10], [12:34–13:10], [12:34 to 13:10]: a range becomes its start
     (re.compile(rf"\[({_TIME})\s*(?:-|–|—|to)\s*{_TIME}\]"), r"[\1]"),
     # [12:34]–[13:10]: the same, written as two times
     (re.compile(rf"\[({_TIME})\]\s*(?:-|–|—|to)\s*\[{_TIME}\]"), r"[\1]"),
-    # (12:34) and **[12:34]** or **12:34**: plain square brackets
+    # **[12:34]**: plain square brackets
+    (re.compile(rf"\*\*\[({_TIME})\]\*\*"), r"[\1]"),
+)
+# A list item or heading, where the AI puts a time in the wrong form: (12:34) or **12:34**.
+# In other lines such text is left alone: "(10:30)" in a sentence is usually a time of day
+# or a reference such as a verse, not a moment in the video.
+_ITEM_START = re.compile(r"^\s*(?:[-*+]|\d+[.)]|#{1,6})\s")
+_ITEM_FIXES = (
     (re.compile(rf"\(({_TIME})\)"), r"[\1]"),
     (re.compile(rf"\*\*\[?({_TIME})\]?\*\*"), r"[\1]"),
-    # a bare time at the start of a list item or heading: "- 12:34 ..." or "### 12:34 ..."
-    (re.compile(rf"^(\s*(?:[-*+]|\d+\.|#{{1,6}})\s+)({_TIME})(?=\s)(?!\s*(?:[ap]\.?m\b|[AP]\.?M\b))",
-                re.M), r"\1[\2]"),
+    # a bare time at the start: "- 12:34 ..." or "### 12:34 ..." (not "- 10:30 am")
+    (re.compile(rf"^(\s*(?:[-*+]|\d+[.)]|#{{1,6}})\s+)({_TIME})(?=\s)(?!\s*(?:[ap]\.?m\b|[AP]\.?M\b))"),
+     r"\1[\2]"),
 )
 
 
@@ -211,17 +220,19 @@ def time_link(time_text, url):
 def tidy_timestamps(text):
     """The AI's answer with its times written the standard way: [m:ss], or [h:mm:ss] after
     the first hour, in square brackets, one time rather than a range, and without leading
-    zeros ([00:04:05] -> [4:05]). Code blocks are left as they are."""
-    out, in_code = [], False
-    for part in re.split(r"(^\s*(?:```|~~~).*$)", text, flags=re.M):
-        if re.match(r"^\s*(?:```|~~~)", part):
-            in_code = not in_code
-        elif not in_code:
+    zeros ([00:04:05] -> [4:05]). Times in parentheses or bold are changed only in list items
+    and headings, where times belong. Code blocks are left as they are."""
+    fences, out = CodeFences(), []
+    for line in (text or "").split("\n"):
+        if not fences.feed(line):
             for pattern, repl in _TIME_FIXES:
-                part = pattern.sub(repl, part)
-            part = TS_RE.sub(lambda m: f"[{fmt_ts(parse_ts(m.group(1)))}]", part)
-        out.append(part)
-    return "".join(out)
+                line = pattern.sub(repl, line)
+            if _ITEM_START.match(line):
+                for pattern, repl in _ITEM_FIXES:
+                    line = pattern.sub(repl, line)
+            line = TS_RE.sub(lambda m: f"[{fmt_ts(parse_ts(m.group(1)))}]", line)
+        out.append(line)
+    return "\n".join(out)
 
 
 def timestamped(paragraphs):

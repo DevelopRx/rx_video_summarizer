@@ -10,6 +10,8 @@ INSTALL_CMD = f'"{sys.executable}" -m pip install -U "yt-dlp[default,curl-cffi]"
 ALREADY_OPEN = ("Rx Video Summarizer is already open. Look for its window on the taskbar.\n\n"
                 "Only one window can be open at a time, so the two can't overwrite each other's "
                 "settings and Recent videos.")
+NOT_A_VIDEO_LINK = ("That isn't a link to a YouTube or Rumble video.\n\nPaste the link of a single "
+                    "video on YouTube or Rumble (from the address bar or the Share button).")
 PDF_INSTALL_CMD = f'"{sys.executable}" -m pip install -U fpdf2'
 PDF_MISSING = ("The note was saved, but not the PDF: saving PDFs needs fpdf2, which isn't installed "
                f"in this Python. Install it, then restart this program:\n    {PDF_INSTALL_CMD}")
@@ -28,13 +30,13 @@ CLAUDE_INSTALL_HELP = (
     "       irm https://claude.ai/install.ps1 | iex\n"
     "2. Close PowerShell, open a new one and run:  claude\n"
     "3. Sign in with your Claude account (the Pro/Max subscription option), then type /exit.\n"
-    "4. Restart this program and click Test Connection.")
+    "4. Restart this program and click Test connection.")
 
 CLAUDE_LOGIN_HELP = (
     "Claude Code is installed but not signed in to your Claude account.\n\n"
     "Open PowerShell, run:  claude\n"
     "and sign in with your Claude account (choose the Pro/Max subscription option, not "
-    "the Console/API option). Then type /exit and click Test Connection again.")
+    "the Console/API option). Then type /exit and click Test connection again.")
 
 
 def _restart_hint():
@@ -241,6 +243,7 @@ def _claude_stopped(e):
 _DESCRIBE = [   # most specific first
     (errors.SetupProblem, _setup),
     (errors.PlaylistLink, lambda e: "That link is a playlist or channel. Paste a link to a single video."),
+    (errors.NotAVideoLink, lambda e: NOT_A_VIDEO_LINK),
     (errors.NoTranscript, _no_transcript),
     (errors.CaptionsFailed, lambda e: (f"\"{e.title}\" has captions on {e.site}, but they couldn't be "
                                        f"downloaded:\n\n{e.detail}{notes_text(e.warnings)}")),
@@ -252,7 +255,8 @@ _DESCRIBE = [   # most specific first
     (errors.ClaudeNotSignedIn, _claude_not_signed_in),
     (errors.ClaudeTooOld, lambda e: ("This version of Claude Code is too old for this program. It needs "
                                      "the options that keep your own CLAUDE.md, hooks and plugins out of "
-                                     "the summaries (--safe-mode).\n\n"
+                                     "the summaries (--safe-mode, in Claude Code "
+                                     f"{compat.CLAUDE_SAFE_MODE_VERSION} or newer).\n\n"
                                      "Open PowerShell and run:  claude update\nThen try again."
                                      + (f"\n\nClaude Code said: {e.detail[:300]}" if e.detail else ""))),
     (errors.ClaudeBadModelName, lambda e: (f"'{e.model}' isn't a Claude model name.\n\nPick one from the "
@@ -280,7 +284,7 @@ _DESCRIBE = [   # most specific first
     (errors.Blocked, lambda e: (f"{e.service}'s network protection (Cloudflare) turned the request away. "
                                 "This isn't about your API key.\n\nTry again in a few minutes. If you use a "
                                 f"VPN, try without it.\n\n{e.detail[:200]}")),
-    (errors.KeyRejected, lambda e: f"{e.service} rejected the API key. Check the API Key box.\n\n{e.detail[:200]}"),
+    (errors.KeyRejected, lambda e: f"{e.service} rejected the API key. Check the API key box.\n\n{e.detail[:200]}"),
     (errors.RateLimited, lambda e: f"{e.service} says too many requests: {e.detail[:200]}"),
     (errors.UsageLimit, _usage_limit),
     (errors.ContextOverflow, _context_overflow),
@@ -289,7 +293,7 @@ _DESCRIBE = [   # most specific first
         "Load the model with a larger context length (for example 16384 or more) "
         "and set the Context box to match.")),
     (errors.ModelNotFound, lambda e: (f"The server doesn't have a model called '{e.model}'.\n\n"
-                                      "Click 'Test Connection' and pick a model from the Model list, "
+                                      "Click 'Test connection' and pick a model from the Model list, "
                                       "or type the exact model name.")),
     (errors.NotAChatModel, lambda e: (f"The model '{e.model}' can't write summaries: {e.service} says it's a "
                                       "speech, safety, tool-call-only or other special model.\n\nClick 'Test "
@@ -297,7 +301,7 @@ _DESCRIBE = [   # most specific first
                                       f"'auto'.\n\n{e.detail}")),
     (errors.Rejected, lambda e: (f"{e.service} kept rejecting the request, even without the optional "
                                  f"settings.\n\n{e.service} said: {e.detail}\n\nCheck the Model box (click "
-                                 "'Test Connection' and pick a model from the list) and the Server address.")),
+                                 "'Test connection' and pick a model from the list) and the Server address.")),
     (errors.BadResponse, lambda e: (f"{e.service} sent a response that isn't valid JSON. Check the server "
                                     "address." if e.kind == "json" else
                                     f"Unexpected answer from {e.service}: {e.detail[:300]}")),

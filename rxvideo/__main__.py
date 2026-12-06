@@ -1,7 +1,8 @@
 """Starts the program: python -m rxvideo, or the rx_video_summarizer.py launcher.
 
     --doctor   check Python, yt-dlp, the JavaScript runtime, curl_cffi, Pillow, fpdf2 and
-               Claude Code, and print what to fix (no window).
+               Claude Code, and print what to fix. The .exe prints into the command prompt it
+               was started from; started any other way, it shows the report in a window.
 
 Only one window opens per app_data folder: starting the program again brings it to the front."""
 import logging
@@ -25,10 +26,41 @@ def _log_uncaught(exc, value, tb):
     sys.__excepthook__(exc, value, tb)
 
 
+def _console_for_doctor():
+    """The .exe is a windowed program, so it has no console and print() would go nowhere.
+    On Windows, print into the command prompt it was started from instead, if there is one."""
+    if sys.stdout is not None or not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+        if ctypes.windll.kernel32.AttachConsole(-1):   # ATTACH_PARENT_PROCESS
+            sys.stdout = sys.stderr = open("CONOUT$", "w")
+            print()   # the prompt doesn't wait for a windowed program: start on a new line
+    except Exception:
+        pass
+
+
+def _doctor(argv):
+    _console_for_doctor()
+    if sys.stdout is not None:
+        return compat.print_doctor_report()
+    text, code = compat.doctor_report()   # nowhere to print: show it in a window
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        root = tk.Tk()
+        root.withdraw()
+        (messagebox.showerror if code else messagebox.showinfo)("Check Setup", text, parent=root)
+        root.destroy()
+    except Exception:
+        pass
+    return code
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--doctor" in argv:
-        raise SystemExit(compat.print_doctor_report())
+        raise SystemExit(_doctor(argv))
     setup_logging()
     sys.excepthook = _log_uncaught
     try:

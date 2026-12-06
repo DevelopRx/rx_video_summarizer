@@ -1,5 +1,5 @@
-"""The Settings section: AI service, server, API key, model, reasoning, context, output folder
-and text size. It remembers each service's own server, model and context, and gives the
+"""The Settings section: AI service, server, API key, model, reasoning, context, output folder,
+appearance (system, light or dark) and text size. It remembers each service's own server, model and context, and gives the
 window an Endpoint (models.Endpoint) describing what's set."""
 import os
 import tkinter as tk
@@ -18,22 +18,43 @@ from ..config import (
 )
 from ..history import choice_setting
 from ..models import Endpoint
+from . import conventions as osc
+from .tokens import SPACE
 from .widgets import Tooltip, dialogs
 
 
+APPEARANCES = (("system", "System"), ("light", "Light"), ("dark", "Dark"))
+
+
 class SettingsPanel:
-    def __init__(self, parent, saved, on_test, on_zoom, larger_ui, on_larger_ui, announce):
-        """saved: the settings file's contents; on_test: Test Connection; on_zoom(step):
-        the − + buttons; larger_ui / on_larger_ui: the checkbox; announce(text): the status line."""
+    def __init__(self, parent, saved, on_test, on_zoom, larger_ui, on_larger_ui, announce,
+                 appearance=None, on_appearance=None):
+        """saved: the settings file's contents; on_test: Test connection; on_zoom(step):
+        the − + buttons; larger_ui / on_larger_ui: the checkbox; announce(text): the status line;
+        appearance / on_appearance: the Appearance setting (System, Light, Dark) and its change."""
         self.announce = announce
-        box = self.frame = ttk.LabelFrame(parent, text="Settings", padding=(10, 4, 10, 8))
+        # A card: the settings in rows, each row's name in the first column so they line up
+        box = self.frame = ttk.Frame(parent, style="Card.TFrame", padding=(SPACE.md, SPACE.sm))
+        box.columnconfigure(1, weight=1)
+        rows = []
+
+        def row(label):
+            r = len(rows)
+            ttk.Label(box, text=label, style="Card.TLabel").grid(
+                row=r, column=0, sticky="w", padx=(0, SPACE.sm), pady=(SPACE.xs if r else 0, 0))
+            frame = ttk.Frame(box, style="CardBody.TFrame")
+            frame.grid(row=r, column=1, sticky="ew", pady=(SPACE.xs if r else 0, 0))
+            rows.append(frame)
+            return frame
+
+        def label(frame, text):
+            ttk.Label(frame, text=text, style="Card.TLabel").pack(side="left", padx=(SPACE.md, SPACE.xs))
+
         # AI service. The button is packed first so it never gets pushed off the edge.
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(2, 0))
-        self.test_btn = ttk.Button(row, text="Test Connection", command=on_test)
-        self.test_btn.pack(side="right", padx=(10, 0))
+        line = row("Service")
+        self.test_btn = ttk.Button(line, text="Test connection", command=on_test)
+        self.test_btn.pack(side="right", padx=(SPACE.sm, 0))
         Tooltip(self.test_btn, "Check that the service answers, and list its models.")
-        ttk.Label(row, text="Service:").pack(side="left")
         saved_services = saved.get("services") if isinstance(saved.get("services"), dict) else {}
         self.services = {name: dict(v) for name, v in saved_services.items()
                          if name in SERVICES and isinstance(v, dict)}
@@ -41,68 +62,69 @@ class SettingsPanel:
         start = choice_setting(saved.get("service"), SERVICES, first_service())
         self.service = tk.StringVar(value=start)
         self.current = start
-        service_box = ttk.Combobox(row, textvariable=self.service, values=list(SERVICES), state="readonly", width=12)
-        service_box.pack(side="left", padx=(4, 12))
+        service_box = ttk.Combobox(line, textvariable=self.service, values=list(SERVICES), state="readonly", width=12)
+        service_box.pack(side="left")
         service_box.bind("<<ComboboxSelected>>", lambda _e: self.on_service_selected())
-        ttk.Label(row, text="Server:").pack(side="left")
+        self.service_box = service_box
+        label(line, "Server")
         self.server = tk.StringVar()
-        ttk.Entry(row, textvariable=self.server, width=18).pack(side="left", fill="x", expand=True, padx=(4, 12))
-        ttk.Label(row, text="API Key:").pack(side="left")
+        ttk.Entry(line, textvariable=self.server, width=18).pack(side="left", fill="x", expand=True)
+        label(line, "API key")
         self.api_key = tk.StringVar()
-        self.api_entry = ttk.Entry(row, textvariable=self.api_key, show="•", width=18)
-        self.api_entry.pack(side="left", padx=(4, 0))
+        self.api_entry = ttk.Entry(line, textvariable=self.api_key, show="•", width=18)
+        self.api_entry.pack(side="left")
         Tooltip(self.api_entry, "Only for cloud services. Kept while the program is open; never saved to disk.")
         # model
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Label(row, text="Model:").pack(side="left")
+        line = row("Model")
         self.model = tk.StringVar()
-        self.model_box = ttk.Combobox(row, textvariable=self.model, values=[DEFAULT_MODEL], width=38)
-        self.model_box.pack(side="left", padx=(4, 12))
-        Tooltip(self.model_box, "'auto' uses the model the server has loaded. Test Connection fills this list.")
-        ttk.Label(row, text="Reasoning:").pack(side="left")
+        self.model_box = ttk.Combobox(line, textvariable=self.model, values=[DEFAULT_MODEL], width=38)
+        self.model_box.pack(side="left")
+        Tooltip(self.model_box, "'auto' uses the model the server has loaded. Test connection fills this list.")
+        label(line, "Reasoning")
         self.reasoning = tk.StringVar(value=choice_setting(saved.get("reasoning"), REASONING_CHOICES, "auto"))
-        reasoning_box = ttk.Combobox(row, textvariable=self.reasoning, state="readonly", width=8,
+        reasoning_box = ttk.Combobox(line, textvariable=self.reasoning, state="readonly", width=8,
                                      values=REASONING_CHOICES)
-        reasoning_box.pack(side="left", padx=(4, 12))
+        reasoning_box.pack(side="left")
         Tooltip(reasoning_box, "How hard reasoning models think, if the service supports it. auto uses low: "
                                "good summaries in the least time.")
-        ttk.Label(row, text="Context (Tokens):").pack(side="left")
+        label(line, "Context (tokens)")
         self.context = tk.StringVar(value="auto")
-        context_box = ttk.Combobox(row, textvariable=self.context, values=CONTEXT_CHOICES, width=8)
-        context_box.pack(side="left", padx=(4, 0))
+        context_box = ttk.Combobox(line, textvariable=self.context, values=CONTEXT_CHOICES, width=8)
+        context_box.pack(side="left")
         Tooltip(context_box, "How much text the model can read at once. Leave on 'auto' unless the "
                              "status bar says it was assumed; then set what your model is loaded with.")
         # output folder
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Label(row, text="Output Folder:").pack(side="left")
+        line = row("Output folder")
         out_dir = saved.get("output_dir")
         if not isinstance(out_dir, str) or not out_dir.strip():
             out_dir = default_output_dir()
         self.output_dir = tk.StringVar(value=out_dir)
-        ttk.Entry(row, textvariable=self.output_dir).pack(side="left", fill="x", expand=True, padx=(4, 6))
-        ttk.Button(row, text="Browse...", command=self.choose_output_dir).pack(side="left")
         self.save_pdf = tk.BooleanVar(value=saved.get("save_pdf") is True)
-        pdf_box = ttk.Checkbutton(row, text="Also Save PDF", variable=self.save_pdf)
-        pdf_box.pack(side="left", padx=(12, 0))
+        pdf_box = ttk.Checkbutton(line, text="Also save PDF", variable=self.save_pdf, style="Card.TCheckbutton")
+        pdf_box.pack(side="right", padx=(SPACE.md, 0))
         Tooltip(pdf_box, "Export Markdown also saves the note as a PDF next to it, with bookmarks "
                          "for its sections (the contents panel in a PDF viewer).")
-        # text size
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Label(row, text="Text Size:").pack(side="left")
-        smaller = ttk.Button(row, text="−", width=3, command=lambda: on_zoom(-1))
-        smaller.pack(side="left", padx=(4, 0))
+        ttk.Button(line, text="Browse...", command=self.choose_output_dir).pack(side="right", padx=(SPACE.xs, 0))
+        ttk.Entry(line, textvariable=self.output_dir).pack(side="left", fill="x", expand=True)
+        # how the window looks
+        line = row("Appearance")
+        self.appearance = appearance if appearance is not None else tk.StringVar(value="system")
+        for value, text in APPEARANCES:
+            ttk.Radiobutton(line, text=text, value=value, variable=self.appearance, style="Card.TRadiobutton",
+                            command=on_appearance).pack(side="left", padx=(0, SPACE.md))
+        Tooltip(rows[-1], "Light or dark window. System follows your computer's setting.")
+        label(line, "Text size")
+        smaller = ttk.Button(line, text="−", width=2, command=lambda: on_zoom(-1))
+        smaller.pack(side="left")
         self.text_size_label = tk.StringVar()
-        ttk.Label(row, textvariable=self.text_size_label, width=6, anchor="center").pack(side="left")
-        bigger = ttk.Button(row, text="+", width=3, command=lambda: on_zoom(1))
+        ttk.Label(line, textvariable=self.text_size_label, width=6, anchor="center", style="Card.TLabel").pack(side="left")
+        bigger = ttk.Button(line, text="+", width=2, command=lambda: on_zoom(1))
         bigger.pack(side="left")
         for button in (smaller, bigger):
-            Tooltip(button, "Text size of the Summary, Transcript and Ask Video tabs. "
-                            "Also Ctrl+plus, Ctrl+minus and Ctrl+0.")
-        ttk.Checkbutton(row, text="Larger Buttons and Labels", variable=larger_ui,
-                        command=on_larger_ui).pack(side="left", padx=(20, 0))
+            Tooltip(button, "Text size of the Summary, Transcript and Ask video tabs. "
+                            f"Also {osc.MOD_LABEL}+plus, {osc.MOD_LABEL}+minus and {osc.MOD_LABEL}+0.")
+        ttk.Checkbutton(line, text="Larger buttons and labels", variable=larger_ui, style="Card.TCheckbutton",
+                        command=on_larger_ui).pack(side="left", padx=(SPACE.lg, 0))
         self.load_service(start, announce=False)
 
     # ----- what's set -----
@@ -176,7 +198,7 @@ class SettingsPanel:
         if announce:
             if claude:
                 self.announce("Using Claude Code with your Claude plan (no API key needed). "
-                              "Click Test Connection to check that it's installed and signed in.")
+                              "Click Test connection to check that it's installed and signed in.")
             elif preset.get("key_env") and not self.api_key.get():
                 self.announce(f"Paste your {name} API key (free at {preset['key_site']}), "
                               f"or set the {preset['key_env']} environment variable.")
@@ -184,14 +206,14 @@ class SettingsPanel:
                 self.announce(f"Using {name}.")
 
     def key_missing(self):
-        """For cloud services, explain where to get a key if the API Key box is empty."""
+        """For cloud services, explain where to get a key if the API key box is empty."""
         preset = self.preset()
         if preset.get("key_env") and not self.api_key.get().strip():
             name = self.service.get()
             dialogs.showinfo(
                 "API Key Needed",
                 f"{name} needs an API key. You can get one free at {preset['key_site']}.\n\n"
-                f"Paste it into the API Key box. To avoid pasting it every time, set an "
+                f"Paste it into the API key box. To avoid pasting it every time, set an "
                 f"environment variable named {preset['key_env']} to your key, then restart "
                 f"this program (or PyCharm).")
             return True

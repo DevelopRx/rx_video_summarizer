@@ -129,9 +129,13 @@ def desktop_app_installed():
 
 
 def _claude_env():
-    # An API key in the environment would make Claude Code bill the API instead of your plan
+    """The environment for Claude Code: yours, without the settings that would make it bill
+    an API account or a cloud provider instead of your plan, and with safe mode switched on
+    (as well as --safe-mode on the command line)."""
     env = dict(os.environ)
-    env.pop("ANTHROPIC_API_KEY", None)
+    for name in compat.CLAUDE_BILLING_ENV:
+        env.pop(name, None)
+    env[compat.CLAUDE_SAFE_MODE_ENV] = "1"
     return env
 
 

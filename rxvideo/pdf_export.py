@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 from .config import asset_path, log
 from .export import IMAGES_DIR
+from .mdtext import CodeFences, restore_code
 
 PAGE_FORMAT = "A4"
 FONT = "OpenSans"   # Open Sans, in the assets folder (SIL Open Font License, see OFL.txt)
@@ -39,7 +40,6 @@ def available():
 # ----- Markdown -> simple HTML -----
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
-_FENCE = re.compile(r"^\s*(```|~~~)")
 _LINKED_IMAGE = re.compile(r"^\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)$")
 _IMAGE = re.compile(r"^!\[([^\]]*)\]\(([^)\s]+)\)$")
 _HTML_IMAGE = re.compile(r'<img\s[^>]*src="([^"]+)"', re.I)
@@ -51,6 +51,9 @@ _FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n+", re.S)
 # The entities a note uses for text that must not be read as HTML ("&lt;img" for "<img")
 _ENTITY = re.compile(r"&(?:lt|gt|amp|quot|apos|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+# Characters a file name in _images never has: separators, a drive's ":", control characters
+_NOT_IN_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+LINK_SCHEMES = ("https://", "http://")   # links in a PDF only open web pages
 
 
 def _decode_entities(text):
@@ -75,8 +78,7 @@ def _inline(text):
         return f"\x00{len(keep) - 1}\x00"
 
     text = _CODE.sub(lambda m: hold(f"<code>{html.escape(m.group(1))}</code>"), text)
-    text = _LINK.sub(lambda m: hold(f'<a href="{html.escape(m.group(2), quote=True)}">'
-                                    f"{_inline(m.group(1))}</a>"), text)
+    text = _LINK.sub(lambda m: hold(_link(m.group(2), _inline(m.group(1)))), text)
     text = _AUTOLINK.sub(lambda m: hold(f'<a href="{html.escape(m.group(1), quote=True)}">'
                                         f"{html.escape(m.group(1))}</a>"), text)
     text = _ESCAPED.sub(lambda m: hold(html.escape(m.group(1))), text)
@@ -86,25 +88,46 @@ def _inline(text):
     return re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
 
 
+def _link(href, label_html):
+    """A link that opens a web page; any other kind (file:, javascript:, ...) is shown as its
+    text only: the note's text comes partly from the AI and the video's captions."""
+    if href.lower().startswith(LINK_SCHEMES):
+        return f'<a href="{html.escape(href, quote=True)}">{label_html}</a>'
+    return label_html
+
+
+def _thumbnail_name(src):
+    """The file name if src is "_images/<file>" (as the note writes it), else None. Decided
+    from the text alone, before anything on the disk or the network is touched: on Windows,
+    even looking up a path such as //server/share/x.jpg connects to that server."""
+    parts = unquote(src).split("/")
+    if len(parts) != 2 or parts[0] != IMAGES_DIR:
+        return None
+    name = parts[1]
+    if not name.strip(" .") or _NOT_IN_NAME.search(name) or not name.lower().endswith(IMAGE_TYPES):
+        return None
+    return name
+
+
 def _image_tag(src, base_folder):
     """An <img> for the note's own thumbnail, or "" for anything else. Only image files in
     the note's _images folder are used: the note's text comes partly from the AI and the
     video's captions, so an image line there must never pull another file on this computer
-    (an absolute path, or one with "..") into a PDF that may be shared."""
-    if re.match(r"[a-z][a-z0-9+.-]*:", src, re.I) and not re.match(r"[a-z]:[\\/]", src, re.I):
-        return ""   # a web address or another scheme: notes use their own copy of the thumbnail
-    if not base_folder:
-        return ""
-    try:
-        allowed = (Path(base_folder) / IMAGES_DIR).resolve()
-        path = (Path(base_folder) / unquote(src)).resolve()
-    except (OSError, ValueError):
-        return ""
-    if not path.is_relative_to(allowed) or path.suffix.lower() not in IMAGE_TYPES:
+    (an absolute path, one with "..", or one on another computer) into a PDF that may be shared.
+    Whether it is one is decided from its text, before the disk is looked at."""
+    name = _thumbnail_name(src)
+    if name is None:
         log.warning("PDF: left out an image that isn't the note's thumbnail: %s", src)
         return ""
-    if not path.is_file():
-        log.warning("PDF: thumbnail not found: %s", path)
+    if not base_folder:
+        return ""
+    folder = Path(base_folder) / IMAGES_DIR
+    path = folder / name
+    try:   # (a link in _images pointing elsewhere is refused too)
+        if not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
+            log.warning("PDF: thumbnail not found: %s", path)
+            return ""
+    except (OSError, ValueError):
         return ""
     return f'<p><img src="{html.escape(str(path), quote=True)}" width="{THUMB_WIDTH_PT}"></p>'
 
@@ -112,8 +135,11 @@ def _image_tag(src, base_folder):
 def markdown_to_html(md, base_folder=None):
     """The note's Markdown as HTML for fpdf2. YAML properties at the top are left out: they
     are for Markdown apps. Headings carry their plain text in data-title, for the bookmark."""
-    md = _FRONT_MATTER.sub("", md.replace("\r\n", "\n"))
+    # code in the note has an invisible character after "<" (see mdtext.py); the PDF escapes
+    # all text itself, so it's taken out again
+    md = _FRONT_MATTER.sub("", restore_code(md.replace("\r\n", "\n")))
     out, para, lists, code = [], [], [], None
+    fences = CodeFences()
 
     def end_para():
         if para:
@@ -126,13 +152,14 @@ def markdown_to_html(md, base_folder=None):
 
     for line in md.split("\n"):
         if code is not None:   # inside a code block
-            if _FENCE.match(line):
+            fences.feed(line)
+            if not fences.inside:   # its closing fence
                 out.append(f"<pre>{html.escape(chr(10).join(code))}</pre>")
                 code = None
             else:
                 code.append(line)
             continue
-        if _FENCE.match(line):
+        if fences.feed(line):   # a code block starts
             end_para()
             end_lists()
             code = []

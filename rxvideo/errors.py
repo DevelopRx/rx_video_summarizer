@@ -33,6 +33,10 @@ class PlaylistLink(RxError):
     """The link is a playlist or a channel, not one video."""
 
 
+class NotAVideoLink(RxError):
+    """The link isn't a YouTube or Rumble video link (another site, or not a link at all)."""
+
+
 class NoTranscript(RxError):
     """The video has no usable captions. reason: 'none', 'live', 'js' (YouTube's JavaScript
     check failed), 'empty_files' (the site sent them empty) or 'empty'."""

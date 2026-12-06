@@ -17,6 +17,9 @@ from urllib.parse import quote
 from .captions import TS_RE, fmt_ts, parse_ts, time_link
 from .config import asset_path, default_output_dir
 from .links import site_name, url_at
+# Text from outside (captions, the AI's answers, titles) in a note: how HTML and images in it
+# are made harmless is explained in mdtext.py. (Imported here for the window and the tests.)
+from .mdtext import CodeFences, escape_html, escape_html_md, escape_plain  # noqa: F401
 from .stylebook import strip_style_suffix
 
 log = logging.getLogger(__name__)
@@ -40,32 +43,6 @@ EXPORT_THUMB_ZOOM = "33%"   # exported notes show the thumbnail at this size (Ty
 IMAGES_DIR = "_images"      # the note's thumbnail, next to the note
 
 
-# ----- text from outside (captions, the AI's answers, titles) in a note -----
-# A "<" that starts an HTML tag, comment or declaration. <https://...> links are left alone.
-_TAG_START = re.compile(r"<(?!https?://[^\s<>]+>)(?=[A-Za-z/!?])")
-_INLINE_CODE = re.compile(r"(``[^\n]*?``|`[^`\n]*`)")
-_FENCE = re.compile(r"^\s*(```|~~~)")
-
-
-def escape_html(text):
-    """One line of text with any HTML tag in it made harmless: "<img ...>" becomes
-    "&lt;img ...>", which Markdown apps show as written instead of running it. Captions and
-    the AI's answers come from outside, and Typora and Obsidian display HTML in notes.
-    `code` is left as it is (Markdown shows it literally anyway)."""
-    parts = _INLINE_CODE.split(text or "")
-    return "".join(part if i % 2 else _TAG_START.sub("&lt;", part) for i, part in enumerate(parts))
-
-
-def escape_html_md(md):
-    """escape_html for every line of a Markdown text, except inside ``` code blocks."""
-    out, in_code = [], False
-    for line in (md or "").split("\n"):
-        if _FENCE.match(line):
-            in_code = not in_code
-            out.append(line)
-        else:
-            out.append(line if in_code else escape_html(line))
-    return "\n".join(out)
 
 
 def _image_ext(data):
@@ -220,10 +197,15 @@ _BARE_TIME_RE = re.compile(TS_RE.pattern + r"(?!\()")
 
 def links_for_times(md, video_url, max_seconds=0):
     """Turn [12:34] in Markdown text into links that open the video at that time.
-    Times that are already links are left as they are."""
+    Times that are already links, and text in code blocks, are left as they are."""
+    if not video_url:
+        return md
+
     def link(m):
         secs = parse_ts(m.group(1))
         if max_seconds and secs > max_seconds + 5:
             return m.group(0)
         return time_link(m.group(1), url_at(video_url, secs))
-    return _BARE_TIME_RE.sub(link, md) if video_url else md
+    fences = CodeFences()
+    return "\n".join(line if fences.feed(line) else _BARE_TIME_RE.sub(link, line)
+                     for line in md.split("\n"))

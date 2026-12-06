@@ -3,9 +3,12 @@
 import re
 
 from ..captions import TS_RE, parse_ts, time_link
-from ..export import escape_html
+from ..mdtext import CodeFences, defuse_code, escape_html, escape_plain
 from ..links import url_at
 
+
+# An address that can be written as a <link>: http(s), with no spaces or angle brackets
+_PLAIN_URL = re.compile(r"https?://[^\s<>]+")
 
 # [12:34], or [12:34](https://...) if the AI wrote the time as a link already
 _TIME_OR_LINK_RE = re.compile(TS_RE.pattern + r"(?:\(https?://[^)\s]+\))?")
@@ -21,7 +24,7 @@ class MarkdownWriter:
         self.max_seconds = max_seconds   # video length, so impossible times aren't linked
         self.buf = ""
         self.tags = ()
-        self.in_code = False             # inside a ``` code block: lines are shown as they are
+        self.fences = CodeFences()       # inside a ``` code block, lines are shown as they are
         self.begin()
 
     def begin(self):
@@ -35,7 +38,7 @@ class MarkdownWriter:
         box = self.box
         box.delete("live", "end-1c")
         self.buf = ""
-        self.in_code = False
+        self.fences = CodeFences()
         self.tags = ("muted",) if label else ()
         if label:
             box.insert("end", label + "\n\n", "muted")
@@ -57,17 +60,13 @@ class MarkdownWriter:
             box.see("end")
 
     def write(self, md, tags=()):
-        self.in_code = False
+        self.fences = CodeFences()
         for line in md.splitlines():
             self.line(line, tags)
             self.box.insert("end", "\n")
 
     def line(self, line, extra=()):
-        if re.match(r"^\s*(```|~~~)", line):  # start or end of a code block
-            self.in_code = not self.in_code
-            self.box.insert("end", line, ("code",) + extra)
-            return
-        if self.in_code:  # code: no headings, bullets, bold or clickable times
+        if self.fences.feed(line):  # code, fences included: no headings, bullets, bold or times
             self.box.insert("end", line, ("code",) + extra)
             return
         heading = re.match(r"^(#{1,6})\s+(.*)", line)
@@ -106,8 +105,9 @@ class MarkdownWriter:
 
 def markdown_from_box(box, video_url, image_md=""):
     """A Text box's formatted content as Markdown (headings, bold, bullets, timestamps
-    as links, the thumbnail as an image). HTML tags in the text (the AI's answer can carry
-    them over from captions) are written so Markdown apps show them instead of running them."""
+    as links, the thumbnail as an image). HTML tags and images in the text (the AI's answer
+    can carry them over from captions) are written so Markdown apps show them instead of
+    running or loading them, code included (see mdtext.py)."""
     lines, active = [[]], set()
     for kind, value, _index in box.dump("1.0", "end-1c", text=True, tag=True, image=True):
         if kind == "tagon":
@@ -137,6 +137,7 @@ def markdown_from_box(box, video_url, image_md=""):
         return line
 
     out, in_code = [], False   # out: (markdown line, is it inside a code block)
+    fences = CodeFences()
     for segs in lines:
         tags = set().union(*(t for _, t in segs)) if segs else set()
         if any(text is None for text, _ in segs) or "thumb_placeholder" in tags:
@@ -144,18 +145,19 @@ def markdown_from_box(box, video_url, image_md=""):
                 out += [(image_md, False), ("", False)]
             continue
         raw = "".join(text for text, _ in segs)
-        if "code" in tags:  # code blocks are copied exactly, fences included
-            if re.match(r"^\s*(```|~~~)", raw):
-                in_code = not in_code
-            out.append((raw.rstrip(), True))
+        if "code" in tags:  # code blocks look exactly as written, fences included
+            fences.feed(raw)
+            in_code = fences.inside   # (an empty line in a block has no "code" tag)
+            out.append((defuse_code(raw.rstrip()), True))
         elif not raw.strip():
             out.append(("", in_code))
         elif "title" in tags:
-            out += [("# " + escape_html(raw.strip()), False), ("", False)]
-        elif "link" in tags:
-            out += [(f"<{raw.strip()}>", False), ("", False)]
+            out += [("# " + escape_plain(raw.strip()), False), ("", False)]
+        elif "link" in tags:   # the video's address, as a link (anything else is shown as text)
+            link = raw.strip()
+            out += [(f"<{link}>" if _PLAIN_URL.fullmatch(link) else escape_plain(link), False), ("", False)]
         elif "meta" in tags:
-            out += [(escape_html(raw.strip()), False), ("", False)]
+            out += [(escape_plain(raw.strip()), False), ("", False)]
         elif "h" in tags:
             # the AI's heading level; "#" becomes "##" because the note's title is the only "#"
             level = max([int(t[2:]) for t in tags if re.fullmatch(r"hl\d", t)] or [2])
