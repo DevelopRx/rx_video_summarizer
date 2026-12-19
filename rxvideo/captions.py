@@ -42,7 +42,7 @@ def is_english(code):
     return (code or "").lower().split("-")[0] == "en"
 
 
-# Writing system expected for a language, to catch captions labelled with the wrong language
+# Writing system expected for a language, to catch captions labeled with the wrong language
 _SCRIPT_OF = {
     "ar": "ARABIC", "fa": "ARABIC", "ur": "ARABIC", "ps": "ARABIC",
     "ru": "CYRILLIC", "uk": "CYRILLIC", "bg": "CYRILLIC", "sr": "CYRILLIC", "mk": "CYRILLIC",
@@ -76,7 +76,7 @@ def _dominant_script(text, sample=3000):
 
 def text_matches_language(text, code):
     """False if the text is clearly in another writing system than the language implies
-    (e.g. a track labelled English that contains Arabic)."""
+    (e.g. a track labeled English that contains Arabic)."""
     base = (code or "").lower().split("-")[0]
     expected = _SCRIPT_OF.get(base) or ("LATIN" if base in _LATIN_LANGS else None)
     if not expected:

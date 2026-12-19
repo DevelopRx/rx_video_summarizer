@@ -1,4 +1,4 @@
-"""YouTube and Rumble links: recognising, cleaning and turning them into keys and timed links."""
+"""YouTube and Rumble links: recognizing, cleaning and turning them into keys and timed links."""
 
 import re
 import urllib.error

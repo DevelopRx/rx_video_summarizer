@@ -8,11 +8,10 @@ import queue
 import threading
 from dataclasses import dataclass
 
-from .. import claude_code
 from ..ai_client import CancelToken, detect_context, list_models, resolve_model
 from ..config import ASSUMED_CONTEXT, TRANSLATE_WITH_AI
 from ..download import fetch_thumbnail, fetch_transcript
-from ..errors import AIError, Cancelled, NoTranscript, RxError
+from ..errors import AIError, Canceled, NoTranscript, RxError
 from ..links import site_name
 from ..stylebook import with_style_suffix
 from ..summarize import (
@@ -48,8 +47,6 @@ def find_context(endpoint, known, tried, cancel=None):
     preset = endpoint.preset
     if endpoint.context:
         return endpoint.context, "your setting", known
-    if claude_code.is_claude_code(endpoint.server):
-        return claude_code.CONTEXT, "Claude's context", known
     if preset.get("router") and endpoint.model == preset.get("model") and preset.get("context"):
         # A router reports the largest context it can route to, but the model it picks
         # may read much less, so stay with the service's typical size.
@@ -106,7 +103,7 @@ def run_summary(request, contexts, post, token):
                                        request.style.name))
         if translating:  # YouTube had no English translation: let the AI translate it
             _translate(video, endpoint, tokens, post, token)
-    except Cancelled:
+    except Canceled:
         pass  # the window already shows "Stopped"
     except NoTranscript as e:
         post("no_transcript", str(e))
@@ -122,10 +119,9 @@ def _translate(video, endpoint, tokens, post, token):
             video.paras or ((0, video.text),), video.language, quick,
             progress=lambda msg: post("step", msg),
             on_part=lambda so_far, i, n: post("translation_part", (tuple(so_far), i, n)),
-            context_tokens=tokens, cancel=token,
-            part_chars=claude_code.TRANSLATE_CHARS if claude_code.is_claude_code(endpoint.server) else None)
+            context_tokens=tokens, cancel=token)
         post("translation", (video.key, tuple(paras), endpoint.label))
-    except Cancelled:
+    except Canceled:
         raise
     except Exception as e:  # the summary is done; just report the translation problem
         log.warning("Translation failed: %s", e, exc_info=not isinstance(e, RxError))
@@ -146,7 +142,7 @@ def run_question(request, contexts, post, token):
             on_wait=lambda message: post("step", message),
             context_tokens=tokens, cancel=token)
         post("ask_done", (request.video.key, request.question, answer))
-    except Cancelled:
+    except Canceled:
         pass
     except Exception as e:
         log.warning("Question failed: %s", e, exc_info=not isinstance(e, AIError))
@@ -154,15 +150,11 @@ def run_question(request, contexts, post, token):
 
 
 def run_test(endpoint, post, token):
-    """Test connection: the models the server offers (Claude Code: its install and sign-in)."""
+    """Test connection: the models the server offers."""
     try:
-        if claude_code.is_claude_code(endpoint.server):
-            info = claude_code.status(endpoint.server)
-            post("test_done", (endpoint, list(claude_code.MODELS), None, info))
-        else:
-            post("test_done", (endpoint, list_models(endpoint), None, None))
+        post("test_done", (endpoint, list_models(endpoint), None))
     except Exception as e:
-        post("test_done", (endpoint, None, str(e), None))
+        post("test_done", (endpoint, None, str(e)))
 
 
 def run_doctor(post, token):
@@ -173,6 +165,25 @@ def run_doctor(post, token):
     except Exception as e:
         log.warning("The setup check failed", exc_info=True)
         post("doctor_done", [("FAIL", "The setup check itself", f"{type(e).__name__}: {e}")])
+
+
+def run_rebuild(folder, recent_dir, mode, post, token):
+    """Read the notes in a folder into the library, in the background. mode: "first" (the
+    first run of 0.70 or later) and "rebuild" (File > Rebuild Library from Folder) replace the
+    library; "rescan" (the Library window, or a new output folder) only adds to it. Posts
+    ("rebuild_progress", (done, total, mode)) as it reads, then ("rebuild_done", (result or
+    None, error message or None, mode)): result is a Report, or (Report, Merged) for "rescan"."""
+    from ..library_import import rebuild, rescan
+    progress = lambda done, total: post("rebuild_progress", (done, total, mode))
+    try:
+        if mode == "rescan":
+            result = rescan(folder, progress=progress, cancel=token.canceled)
+        else:
+            result = rebuild(folder, recent_dir, progress=progress, cancel=token.canceled)
+        post("rebuild_done", (result, None if result else "Stopped.", mode))
+    except Exception as e:
+        log.warning("The library couldn't be read from %s", folder, exc_info=True)
+        post("rebuild_done", (None, f"{type(e).__name__}: {e}", mode))
 
 
 class JobRunner:

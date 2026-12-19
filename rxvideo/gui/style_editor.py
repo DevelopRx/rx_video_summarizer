@@ -7,12 +7,13 @@ from ..stylebook import (
     BUILTIN_STYLES,
     BUILTIN_SUFFIX,
     STYLE_SUFFIX,
+    free_suffix,
     suffix_for,
 )
 from . import conventions as osc
 from . import theme
 from .tokens import SPACE
-from .widgets import ScrolledText, dialogs
+from .widgets import ScrolledText, Tooltip, dialogs
 
 
 class StyleEditor:
@@ -28,6 +29,7 @@ class StyleEditor:
         win.transient(app.root)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda _e: self.close())
+        osc.bind_window_shortcut(win, "s", self.save_key)   # Ctrl+S: Save (0.73)
         theme.window_opened(win)
         frame = ttk.Frame(win, padding=SPACE.md)
         frame.pack(fill="both", expand=True)
@@ -55,6 +57,7 @@ class StyleEditor:
         row.pack(side="right")
         self.save_btn = ttk.Button(row, text="Save", command=self.save, style="Accent.TButton")
         close_btn = ttk.Button(row, text="Close", command=self.close)
+        Tooltip(self.save_btn, f"Save the style ({osc.accel('S')}).")
         for i, button in enumerate(osc.dialog_button_order(self.save_btn, close_btn)):
             button.grid(row=0, column=i, padx=(SPACE.xs if i else 0, 0))
         self.note = tk.StringVar()
@@ -200,11 +203,8 @@ class StyleEditor:
         if problem:
             dialogs.showinfo("Can't Save the Style", problem, parent=self.win)
             return False
-        ending = suffix_for(suffix or name)
-        taken = {v for k, v in STYLE_SUFFIX.items() if k != self.current}
-        base, n = ending, 2
-        while ending in taken:  # each style needs its own file ending
-            ending, n = f"{base}-{n}", n + 1
+        # each style needs its own file ending, and never "transcript" (0.73)
+        ending = free_suffix(suffix_for(suffix or name), (v for k, v in STYLE_SUFFIX.items() if k != self.current))
         entry = {"name": name, "prompt": prompt, "suffix": ending}
         styles = self.app.custom_styles
         old = self.custom(self.current) if self.current else None
@@ -219,6 +219,11 @@ class StyleEditor:
         self.fill_list(name)
         self.note.set("Saved. Pick it in the Style list.")
         return True
+
+    def save_key(self):
+        """Ctrl+S: Save, when there is something that can be saved (not a built-in style)."""
+        if str(self.save_btn.cget("state")) != "disabled":
+            self.save()
 
     def delete(self):
         if not self.current:

@@ -12,6 +12,8 @@ from typing import NamedTuple
 from .config import DATA_FOLDER
 from .models import Answer, Video
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 log = logging.getLogger(__name__)
 
 
@@ -47,6 +49,7 @@ def save_settings(settings):
     """Write the settings in one step, so a crash can't leave a half-written file."""
     tmp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
     try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
         os.replace(tmp, SETTINGS_FILE)
     except OSError:
@@ -57,8 +60,6 @@ def save_settings(settings):
 # Recent videos: transcripts, summaries and questions kept between sessions
 # --------------------------------------------------------------------------
 HISTORY_LIMIT = 30   # videos kept; the oldest is removed when a new one comes in
-
-
 
 
 def history_dir():
@@ -91,14 +92,17 @@ def _write_json(path, data):
 def _answer_record(answer):
     """What is kept of an Answer: its text and every flag the window shows a note for."""
     return {"text": answer.text, "cut_off": answer.cut_off, "incomplete": answer.incomplete,
-            "notes_cut": answer.notes_cut}
+            "notes_cut": answer.notes_cut, "created": answer.created}
 
 
 def _answer_from(record):
     """An Answer from a kept record, or None if the record is damaged."""
     if isinstance(record, dict) and isinstance(record.get("text"), str):
+        created = record.get("created")   # (summaries kept by 0.60 and earlier have no date)
+        created = created if isinstance(created, str) and _ISO_DATE.fullmatch(created) else ""
         return Answer(record["text"], cut_off=bool(record.get("cut_off")),
-                      incomplete=bool(record.get("incomplete")), notes_cut=bool(record.get("notes_cut")))
+                      incomplete=bool(record.get("incomplete")), notes_cut=bool(record.get("notes_cut")),
+                      created=created)
     return None
 
 
@@ -114,9 +118,11 @@ def recent_videos():
     """The kept videos, newest first: list of {"key", "title", "channel", "saved"}."""
     try:
         index = json.loads((history_dir() / "index.json").read_text(encoding="utf-8"))
-        return [e for e in index if isinstance(e, dict) and e.get("key")]
     except (OSError, ValueError):
         return []
+    if not isinstance(index, list):   # a damaged or hand-edited index
+        return []
+    return [e for e in index if isinstance(e, dict) and e.get("key")]
 
 
 def _save_index(entries):
@@ -195,34 +201,3 @@ def load_video(key):
                  if isinstance(q, list) and len(q) in (3, 4) and isinstance(q[0], str) and isinstance(q[1], str)]
     style = record.get("style")
     return KeptVideo(video, summaries, questions, style if isinstance(style, str) else None)
-
-
-def kept_video_files():
-    """The kept videos' record files, from the folder itself, so a damaged index can't hide them."""
-    try:
-        return [f for f in history_dir().glob("*.json") if f.name != "index.json"]
-    except OSError:
-        return []
-
-
-def forget_video(key):
-    """Delete one kept video: its record, its thumbnail and its entry in the index."""
-    name = _history_name(key)
-    for ext in (".json", ".thumb"):
-        with contextlib.suppress(OSError):
-            (history_dir() / f"{name}{ext}").unlink()
-    with contextlib.suppress(OSError):
-        _save_index([e for e in recent_videos() if e["key"] != key])
-
-
-def forget_videos():
-    """Delete every kept video. Returns how many were deleted."""
-    folder, count = history_dir(), len(kept_video_files())
-    if folder.is_dir():
-        for f in folder.iterdir():
-            if f.suffix in (".json", ".thumb", ".tmp"):
-                try:
-                    f.unlink()
-                except OSError:
-                    pass
-    return count

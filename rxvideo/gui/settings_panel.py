@@ -31,8 +31,10 @@ class SettingsPanel:
                  appearance=None, on_appearance=None):
         """saved: the settings file's contents; on_test: Test connection; on_zoom(step):
         the − + buttons; larger_ui / on_larger_ui: the checkbox; announce(text): the status line;
-        appearance / on_appearance: the Appearance setting (System, Light, Dark) and its change."""
+        appearance / on_appearance: the Appearance setting (System, Light, Dark) and its change.
+        .on_folder(path), set by the window: called when the output folder is changed."""
         self.announce = announce
+        self.on_folder = None
         # A card: the settings in rows, each row's name in the first column so they line up
         box = self.frame = ttk.Frame(parent, style="Card.TFrame", padding=(SPACE.md, SPACE.sm))
         box.columnconfigure(1, weight=1)
@@ -99,13 +101,17 @@ class SettingsPanel:
         if not isinstance(out_dir, str) or not out_dir.strip():
             out_dir = default_output_dir()
         self.output_dir = tk.StringVar(value=out_dir)
+        self._folder_seen = out_dir.strip()
         self.save_pdf = tk.BooleanVar(value=saved.get("save_pdf") is True)
         pdf_box = ttk.Checkbutton(line, text="Also save PDF", variable=self.save_pdf, style="Card.TCheckbutton")
         pdf_box.pack(side="right", padx=(SPACE.md, 0))
         Tooltip(pdf_box, "Export Markdown also saves the note as a PDF next to it, with bookmarks "
                          "for its sections (the contents panel in a PDF viewer).")
         ttk.Button(line, text="Browse...", command=self.choose_output_dir).pack(side="right", padx=(SPACE.xs, 0))
-        ttk.Entry(line, textvariable=self.output_dir).pack(side="left", fill="x", expand=True)
+        folder_entry = ttk.Entry(line, textvariable=self.output_dir)
+        folder_entry.pack(side="left", fill="x", expand=True)
+        folder_entry.bind("<FocusOut>", lambda _e: self.folder_changed())   # typed in
+        folder_entry.bind("<Return>", lambda _e: self.folder_changed())
         # how the window looks
         line = row("Appearance")
         self.appearance = appearance if appearance is not None else tk.StringVar(value="system")
@@ -189,17 +195,10 @@ class SettingsPanel:
         self.api_key.set(key or (DEFAULT_API_KEY if preset.get("local") else ""))
         suggested = [preset["model"]] if preset["model"] != DEFAULT_MODEL else []
         self.model_box.configure(values=suggested + [DEFAULT_MODEL])
-        claude = bool(preset.get("claude_code"))
-        if claude:  # signs in with your Claude account: no API key
-            self.api_key.set("")
-            self.model_box.configure(values=list(preset.get("models") or []))
-        self.api_entry.configure(state="disabled" if claude else "normal")
+        self.api_entry.configure(state="normal")
         self.current = name
         if announce:
-            if claude:
-                self.announce("Using Claude Code with your Claude plan (no API key needed). "
-                              "Click Test connection to check that it's installed and signed in.")
-            elif preset.get("key_env") and not self.api_key.get():
+            if preset.get("key_env") and not self.api_key.get():
                 self.announce(f"Paste your {name} API key (free at {preset['key_site']}), "
                               f"or set the {preset['key_env']} environment variable.")
             else:
@@ -228,3 +227,12 @@ class SettingsPanel:
                                          initialdir=start if Path(start).is_dir() else str(Path.home()))
         if folder:
             self.output_dir.set(folder)
+            self.folder_changed()
+
+    def folder_changed(self):
+        """Tell the window about a new output folder (once per change)."""
+        folder = self.output_dir.get().strip()
+        if folder and folder != self._folder_seen:
+            self._folder_seen = folder
+            if self.on_folder:
+                self.on_folder(folder)

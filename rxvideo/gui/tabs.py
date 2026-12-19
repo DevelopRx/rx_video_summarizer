@@ -3,10 +3,12 @@ show things; the window (app.py) decides what to show and when."""
 import io
 import re
 import tkinter as tk
+import webbrowser
 from tkinter import ttk
 
+from .. import shownotes
 from ..captions import fmt_ts, time_link
-from ..export import links_for_times
+from ..export import links_for_times, summary_date, video_meta
 from ..mdtext import escape_html_md, escape_plain
 from ..links import url_at
 from .markdown_view import MarkdownWriter, markdown_from_box
@@ -56,8 +58,11 @@ class SummaryTab(_Stack):
     def __init__(self, notebook, fonts, video_length, on_time, on_open_video, on_paste=None):
         self.on_open_video = on_open_video
         self.frame = ttk.Frame(notebook)
-        box = self.box = reading_box(self.frame, fonts, 8, on_time, extra_tags=lambda b, p: b.tag_configure(
-            "link", foreground=p.accent_text))
+        def colors(b, p):
+            b.tag_configure("link", foreground=p.accent_text)
+            b.tag_configure("weblink", foreground=p.accent_text)
+
+        box = self.box = reading_box(self.frame, fonts, 8, on_time, extra_tags=colors)
         self._stack(self.frame, box, empty_state(
             self.frame, "No summary yet", "Paste a YouTube or Rumble link above and click Summarize. "
             "The summary appears here as it's written.", ("Paste link", on_paste) if on_paste else None))
@@ -69,6 +74,10 @@ class SummaryTab(_Stack):
             box.tag_bind(tag, "<Button-1>", lambda _e: self.on_open_video())
             hand_cursor(box, tag)
         self.thumb_tip = TagTooltip(box, "thumb", "Click to open the video.")
+        box.tag_configure("weblink", underline=True)
+        box.tag_bind("weblink", "<Button-1>", self._open_web_link)
+        hand_cursor(box, "weblink")
+        self.web_links = {}   # tag name -> address of the show notes' links shown
         self.thumb_photo = None
         self.writer = MarkdownWriter(box, video_length)
         self.head_buf = None   # start of a streamed summary, held back to drop an AI-written title
@@ -77,24 +86,29 @@ class SummaryTab(_Stack):
     def clear(self):
         self.box.delete("1.0", "end")
         self.head_buf = None
+        self.web_links = {}
         self.show_empty(True)
 
     def has_text(self):
         return bool(self.box.get("1.0", "end-1c").strip())
 
     def note(self, text):
-        """A grey note at the end."""
+        """A gray note at the end."""
         self.show_empty(False)
         self.box.insert("end", text, "muted")
         self.box.see("end")
 
-    def _header(self, video):
+    def _header(self, video, created=""):
+        """The title, the video's details, the day the summary was written (created, if
+        known), the link and the thumbnail."""
         self.show_empty(False)
         box = self.box
         box.insert("end", video.title + "\n", "title")
-        meta = "  ·  ".join(x for x in (f"Published {video.date}" if video.date else "", video.channel) if x)
+        meta = video_meta(video)
         if meta:
             box.insert("end", meta + "\n", "meta")
+        if summary_date(created):
+            box.insert("end", summary_date(created) + "\n", "meta")
         box.insert("end", video.url + "\n", "link")
         self._thumbnail(video)
 
@@ -124,7 +138,7 @@ class SummaryTab(_Stack):
         self.writer.begin()
 
     def reset_live(self, label, drop_title):
-        """A new answer starts streaming (label: a grey note above it, or None)."""
+        """A new answer starts streaming (label: a gray note above it, or None)."""
         self.writer.reset(label)
         self.head_buf, self.drop_title = "", drop_title
 
@@ -142,7 +156,7 @@ class SummaryTab(_Stack):
         """Title and date, the thumbnail, the creator's chapters (unless the summary lists its
         own, as Detailed Notes does), then the summary under the style's name, and notes."""
         self.clear()
-        self._header(video)
+        self._header(video, summary.created)
         text = summary.text
         if video.chapters and not re.search(r"(?im)^#{1,6}\s*\**\s*chapters\b", text):
             chapters = "\n".join(f"- [{fmt_ts(t)}] {title}" for t, title in video.chapters)
@@ -159,10 +173,38 @@ class SummaryTab(_Stack):
             self.note("\n[Some notes on this long video were cut short to fit the model, so "
                       "details may be missing. A larger context helps: load the model with "
                       "more and set the Context box to match.]\n")
+        self._show_notes(video)
         self.box.see("1.0")
 
+    def _show_notes(self, video):
+        """The video's whole description, under the summary, its links clickable. It's tagged
+        "shownotes": Copy and Export write it from the video instead (when Show notes is
+        checked), so this part of the box is left out of the tab's Markdown."""
+        lines = shownotes.description_lines(getattr(video, "description", ""))
+        if not lines:
+            return
+        box, tag = self.box, ("shownotes",)
+        box.insert("end", "\n")
+        box.insert("end", "Show notes\n", ("h", "hl2") + tag)
+        for line in lines:
+            for text, is_link in shownotes.link_parts(line):
+                if is_link:
+                    name = f"web_{len(self.web_links)}"
+                    self.web_links[name] = text
+                    box.insert("end", text, ("weblink", name) + tag)
+                else:
+                    box.insert("end", text, tag)
+            box.insert("end", "\n", tag)
+
+    def _open_web_link(self, _event):
+        for name in self.box.tag_names("current"):
+            url = self.web_links.get(name, "")
+            if url.lower().startswith(("https://", "http://")):
+                webbrowser.open(url)
+                return
+
     def markdown(self, url, image_md):
-        """The tab as Markdown, including any edits you made."""
+        """The tab as Markdown."""
         return markdown_from_box(self.box, url, image_md)
 
 
@@ -179,12 +221,12 @@ class TranscriptTab(_Stack):
         find_row = ttk.Frame(frame)
         find_row.grid(row=1, column=0, sticky="ew", pady=(SPACE.xs, 0))
 
-        def colours(b, p):
+        def colors(b, p):
             b.tag_configure("found", background=p.find, foreground=p.text)
             b.tag_configure("found_cur", background=p.find_current, foreground=p.text)
             b.tag_configure("chapter", foreground=p.accent_text)
 
-        box = self.box = reading_box(stack, fonts, 6, on_time, extra_tags=colours)
+        box = self.box = reading_box(stack, fonts, 6, on_time, extra_tags=colors)
         self._stack(stack, box, empty_state(
             stack, "No transcript yet", "The transcript appears here in timestamped paragraphs, with the "
             "video's chapters, once a video is summarized or opened from Recent."))

@@ -2,9 +2,9 @@
 three tabs and the export row), keeps the program's state, and starts jobs. Jobs run in the
 background (jobs.py) and send messages; each kind of message has a handler method here
 (see self.handlers), and only those handlers, on the window's thread, change the state."""
-import html
 import logging
 import re
+import sqlite3
 import time
 import tkinter as tk
 import webbrowser
@@ -30,27 +30,31 @@ from ..export import (
     export_note,
     front_matter,
     note_path,
+    numbered_note,
     play_ding,
+    same_file,
     safe_name,
     shorten_title,
+    summary_date,
+    thumbnail_markdown,
+    transcript_link,
+    transcript_name,
+    video_meta,
+    write_transcript,
 )
+from .. import library
 from ..history import (
     choice_setting,
-    forget_video,
-    forget_videos,
     history_dir,
     int_setting,
-    kept_video_files,
     load_settings,
-    load_video,
-    recent_videos,
     save_settings,
-    save_video,
 )
 from ..links import clean_link, is_video_link, url_at, video_key
 from ..messages import NOT_A_VIDEO_LINK, PDF_MISSING
 from ..models import Answer, QuestionRequest, SummaryRequest
 from ..pdf_export import write_pdf
+from .. import shownotes
 from ..stylebook import (
     STYLES,
     apply_custom_styles,
@@ -61,7 +65,9 @@ from ..stylebook import (
 from ..summarize import drop_title_heading
 from . import conventions as osc
 from . import theme
-from .jobs import JobRunner, run_doctor, run_question, run_summary, run_test
+from .jobs import JobRunner, run_doctor, run_question, run_rebuild, run_summary, run_test
+from ..library_import import new_notes, notes_for_video
+from .library_window import LibraryWindow
 from .menus import MenuBar
 from .settings_panel import APPEARANCES, SettingsPanel
 from .style_editor import StyleEditor
@@ -95,7 +101,10 @@ class App:
         self.summaries = {}    # video key -> {style: Answer}, the latest summary in each style
         self.last_style = {}   # video key -> the style shown last (opened first from Recent)
         self.ctx_cache = {}    # (server, model) -> detected context length (None: none found)
-        self.forgotten = set()   # videos whose kept copy was cleared: kept again only for new work
+        self.unexported = set()   # (video key, style) of summaries written but not exported yet
+        self.note_paths = {}      # video key -> {style: path of its exported note}
+        self.rebuilding = False
+        self.library_window = None   # the Library window, when open
         self.video = None      # the Video shown
         self.summary = None    # the Answer shown in the Summary tab
         self.current_style = None
@@ -107,7 +116,7 @@ class App:
         self.step_text = ""
         self.started = time.monotonic()
         self.last_note = None
-        self.save_warned = False   # warned once that Recent videos can't be saved
+        self.save_warned = False   # warned once that the library can't be written
         self.clip_state = None
         self.save_job = None
         self.handlers = {
@@ -119,6 +128,7 @@ class App:
             "ask_text": self.on_ask_text, "ask_done": self.on_ask_done, "ask_error": self.on_ask_error,
             "no_transcript": self.on_no_transcript, "error": self.on_error, "test_done": self.on_test_done,
             "doctor_done": self.on_doctor_done, "system_dark": self.on_system_dark,
+            "rebuild_progress": self.on_rebuild_progress, "rebuild_done": self.on_rebuild_done,
         }
         self.jobs = JobRunner(root, self.handlers, self.internal_error)
 
@@ -126,7 +136,7 @@ class App:
         set_window_icon(root)
         saved = load_settings()
         self._size_window(saved)
-        # the look: the system's font at the guide's sizes, and the colours for light or dark
+        # the look: the system's font at the guide's sizes, and the colors for light or dark
         theme.setup_fonts(root)
         self.appearance = tk.StringVar(value=choice_setting(saved.get("appearance"),
                                                             [v for v, _ in APPEARANCES], "system"))
@@ -148,18 +158,19 @@ class App:
             self.status.set(problems)
         # Save settings shortly after any change, not only when the window is closed
         # (stopping the program from PyCharm, or a crash, skips that).
-        for var in (*self.settings.variables(), self.style, self.include_transcript, self.include_qa,
-                    self.front_matter, self.settings_open, self.larger_ui, self.appearance):
+        for var in (*self.settings.variables(), self.style, self.include_qa,
+                    self.include_show_notes, self.settings_open, self.larger_ui, self.appearance):
             var.trace_add("write", lambda *_: self.schedule_save())
         for var in (self.settings.service, self.settings.model, self.settings.context):
             var.trace_add("write", lambda *_: self.update_settings_summary())
+        root.after(400, self.first_run_library)
 
     # ======================================================================
     # Building the window
     # ======================================================================
     def _size_window(self, saved):
         """The size and place the window had last time, if it's still on the screen; otherwise
-        a size for the screen and the display scaling (125%, 150%, ...), centred."""
+        a size for the screen and the display scaling (125%, 150%, ...), centered."""
         root = self.root
         scale = max(1.0, root.winfo_fpixels("1i") / 96)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -207,6 +218,7 @@ class App:
                                       larger_ui=self.larger_ui, on_larger_ui=self.apply_ui_size,
                                       announce=self.status_set, appearance=self.appearance,
                                       on_appearance=self.set_appearance)
+        self.settings.on_folder = lambda folder: self.root.after_idle(lambda: self.offer_rescan(folder))
         tabs = self.tabs = ttk.Notebook(main, style="App.TNotebook")
         tabs.grid(row=2, column=0, sticky="nsew", pady=(SPACE.md, 0))
         main.rowconfigure(2, weight=1)
@@ -287,7 +299,8 @@ class App:
 
     def _build_export_row(self, main, saved):
         """The note name, what to include, and Copy / Export Markdown / Open folder. The buttons
-        are packed first so a narrow window can't push them out."""
+        are packed first so a narrow window can't push them out. (Every note has its properties,
+        and the transcript has a file of its own, so neither has a checkbox since 0.70.)"""
         row = ttk.Frame(main)
         row.grid(row=3, column=0, sticky="ew", pady=(SPACE.sm, 0))
         open_btn = ttk.Button(row, text="Open folder", command=self.open_output_dir, style="Subtle.TButton")
@@ -295,25 +308,24 @@ class App:
         Tooltip(open_btn, "Open the folder of the note you just exported (or the output folder).")
         export_btn = ttk.Button(row, text="Export Markdown", command=self.export_markdown)
         export_btn.pack(side="right")
-        Tooltip(export_btn, f"Save the note as a Markdown file ({osc.accel('S')}), and as a PDF too if "
-                            "Also save PDF is ticked.")
+        Tooltip(export_btn, f"Save the note as a Markdown file ({osc.accel('S')}), with the video's "
+                            "transcript in a file of its own, add it to your library, and save a PDF "
+                            "too if Also save PDF is checked.")
         copy_btn = ttk.Button(row, text="Copy", command=self.copy_summary)
         copy_btn.pack(side="right", padx=(0, SPACE.xs))
-        Tooltip(copy_btn, f"Copy the note to the clipboard as Markdown, with what's ticked "
+        Tooltip(copy_btn, f"Copy the note to the clipboard as Markdown, with what's checked "
                           f"({osc.accel('C', shift=True)}).")
         self.include_qa = tk.BooleanVar(value=bool(saved.get("include_qa", True)))
         ttk.Checkbutton(row, text="Q&A", variable=self.include_qa).pack(side="right", padx=(0, SPACE.md))
-        self.include_transcript = tk.BooleanVar(value=bool(saved.get("include_transcript", True)))
-        ttk.Checkbutton(row, text="Transcript", variable=self.include_transcript).pack(side="right", padx=(0, SPACE.sm))
-        self.front_matter = tk.BooleanVar(value=bool(saved.get("front_matter", True)))
-        yaml_check = ttk.Checkbutton(row, text="Note properties (YAML)", variable=self.front_matter)
-        yaml_check.pack(side="right", padx=(0, SPACE.sm))
-        Tooltip(yaml_check, "Start the note with properties (title, channel, link, dates, tags) "
-                            "for Obsidian and similar apps.")
+        self.include_show_notes = tk.BooleanVar(value=bool(saved.get("include_show_notes", True)))
+        notes_check = ttk.Checkbutton(row, text="Show notes", variable=self.include_show_notes)
+        notes_check.pack(side="right", padx=(0, SPACE.sm))
+        Tooltip(notes_check, "Add the video's whole description, its links clickable. Delete "
+                             "what you don't want in the note afterwards.")
         ttk.Label(row, text="Include", style="Muted.TLabel").pack(side="right", padx=(SPACE.lg, SPACE.sm))
         ttk.Label(row, text="Note name").pack(side="left")
         self.note_name = tk.StringVar()
-        # filled in by the program: grey like a filled-in field, white while you edit it
+        # filled in by the program: gray like a filled-in field, white while you edit it
         note_entry = ttk.Entry(row, textvariable=self.note_name, style="Filled.TEntry", width=12)
         note_entry.pack(side="left", fill="x", expand=True, padx=(SPACE.sm, 0))
         Tooltip(note_entry, "Suggested by the AI and used for the folder and file names. You can edit it.")
@@ -349,8 +361,8 @@ class App:
             self.window_place = self.root.geometry()
         return {**self.settings.saved(), "style": self.style.get(), "appearance": self.appearance.get(),
                 "window": getattr(self, "window_place", None), "maximized": self.root.state() == "zoomed",
-                "include_transcript": bool(self.include_transcript.get()),
-                "include_qa": bool(self.include_qa.get()), "front_matter": bool(self.front_matter.get()),
+                "include_qa": bool(self.include_qa.get()),
+                "include_show_notes": bool(self.include_show_notes.get()),
                 "custom_styles": self.custom_styles, "settings_open": bool(self.settings_open.get()),
                 "text_size": self.text_size, "larger_ui": bool(self.larger_ui.get())}
 
@@ -480,11 +492,25 @@ class App:
         text = self.url.get().strip()
         if not is_video_link(text):
             return
+        key = video_key(clean_link(text))
         shown = self.video.key if self.video else self.transcript_tab.key
-        if shown is None and not self.summary_tab.has_text():
-            return
-        if video_key(clean_link(text)) != shown:
+        if (shown is not None or self.summary_tab.has_text()) and key != shown:
             self.clear_video()
+        if key != shown:
+            self.say_if_in_library(key)
+
+    def say_if_in_library(self, key):
+        """A link to a video you exported before: say so, and when (it opens from the library,
+        with no download)."""
+        try:
+            styles = library.exported_styles(key)
+        except (sqlite3.Error, OSError):
+            return
+        if styles:
+            names = ", ".join(st for st, _day in styles)
+            day = summary_date(styles[0][1]).removeprefix("Summarized ") or styles[0][1]
+            self.status.set(f"Already in your library ({names}, exported {day}). Open it from "
+                            "Recent Videos or the Library window (Ctrl+K).")
 
     def clear_video(self):
         self.video = self.summary = self.current_style = None
@@ -499,6 +525,8 @@ class App:
     @staticmethod
     def transcript_note(video):
         """Short description for the status bar, e.g. 'Transcript: German (auto-generated captions)'."""
+        if not video.language and not video.source:   # brought in from a note: not known
+            return "Transcript from your notes."
         note = f"Transcript: {video.language or 'unknown language'} ({video.source or 'captions'})"
         if not video.is_english and video.translated:
             note += f", translated by {video.translated_by or 'YouTube'}"
@@ -517,7 +545,39 @@ class App:
         if not is_video_link(url):
             dialogs.showinfo("Not a Video Link", NOT_A_VIDEO_LINK)
             return
+        if not self.ask_if_in_library(video_key(url)):
+            return
         self.run_job(url, video_key(url), TEMPERATURE)
+
+    def ask_if_in_library(self, key):
+        """Summarize with the link of a video you exported before (found by its ID, whatever its
+        notes are called): ask first. Open it from the library (no download, no AI), summarize
+        it again, or cancel. True to go on summarizing. Not asked for the video on screen:
+        choosing another style for it and clicking Summarize is what you meant."""
+        if self.busy or (self.video and self.video.key == key):
+            return True
+        try:
+            brief = library.kept_brief(key)
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return True
+        if not brief:
+            return True
+        title, styles = brief
+        style = self.style.get()
+        kept = "\n".join(f"  {st}, exported {summary_date(day).removeprefix('Summarized ') or day or 'earlier'}"
+                         for st, day in styles)
+        again = (f"Summarize again writes a new {style} summary; exporting it replaces the "
+                 f"{style} note." if style in dict(styles) else
+                 f"Summarize again writes a {style} summary, which it doesn't have yet.")
+        answer = dialogs.confirm(
+            "Already in Your Library",
+            f"\"{title}\" is already in your library:\n\n{kept}\n\nOpen it to see what you "
+            f"exported, with no download and no AI. {again}",
+            "Open from library", default="action", other=("Summarize again", "again"))
+        if answer is True:
+            self.open_recent(key)
+        return answer == "again"
 
     def regenerate(self):
         """Write the chosen style again from the transcript already downloaded."""
@@ -531,6 +591,9 @@ class App:
             self.load_saved(key)  # a video from Recent: no new download
         cached = self.cache.get(key)
         name_hint = None
+        if cached is not None and not cached.text:
+            name_hint = cached.base_name   # its notes' name, not a new one from the AI
+            cached = None   # brought in from an old note without its transcript: download it
         if self.video and self.video.key == key and self.note_name.get().strip():
             name_hint = strip_style_suffix(self.note_name.get())  # keep a name you edited
         previous_key = self.video.key if self.video else None
@@ -694,7 +757,6 @@ class App:
             self.transcript_tab.show(video)
         if not reused:
             self.summary_tab.begin(video)
-            self.remember(video.key, new_work=True)  # keep the transcript for next time
         self.ask_tab.show(self.qa.get(video.key, []))
         self.status_note = self.transcript_note(video)
         self.set_step(f"Waiting for {self.job_label()} to start writing")
@@ -718,8 +780,12 @@ class App:
         self.cache[video.key] = video
         self.video, self.summary, self.current_style, self.summary_done = video, summary, done.style, True
         self.note_name.set(done.note_name)
+        kept = self.export_target(video, done.style, search_folder=False)[0]
+        if kept:   # the video already has notes: show the name the note will really get
+            self.note_name.set(kept.stem)
         self.summaries.setdefault(video.key, {})[done.style] = summary
-        self.remember(video.key, done.style, new_work=True)
+        self.last_style[video.key] = done.style
+        self.unexported.add((video.key, done.style))   # kept only once it's exported
         view = self.summary_tab.box.yview()[0]
         self.summary_tab.show(video, summary, done.style)
         self.summary_tab.box.yview_moveto(view)
@@ -752,7 +818,6 @@ class App:
         if self.video and self.video.key == key:
             self.video = video
             self.transcript_tab.show(video)
-        self.remember(key, new_work=True)
         self.status.set(f"Done in {took}. Transcript translated from {video.language}. "
                         f"Note name: {self.note_name.get()}")
 
@@ -778,7 +843,6 @@ class App:
     def on_ask_done(self, value):
         key, question, answer = value
         self.qa.setdefault(key, []).append((question, answer))
-        self.remember(key, new_work=True)
         took = self.elapsed()
         self.set_busy(False)
         self.ask_tab.show(self.qa[key])
@@ -806,14 +870,12 @@ class App:
         dialogs.showerror("Error", message)
 
     def on_test_done(self, value):
-        endpoint, models, error, claude_info = value
+        endpoint, models, error = value
         self.settings.test_btn.configure(text="Test connection", state="normal")
         name = endpoint.label
         if error:
             self.status.set(f"Couldn't connect to {name}.")
             dialogs.showerror("Connection Failed", error)
-        elif claude_info is not None:
-            self.show_claude_result(models, claude_info)
         else:
             self.show_test_result(endpoint, models)
 
@@ -868,58 +930,32 @@ class App:
                          f"{name} is answering at {endpoint.server}.\n\nModels:\n{listing}{more}{skipped_note}\n\n"
                          f"{using}\nYou can also pick one from the Model list.")
 
-    def show_claude_result(self, models, info):
-        self.settings.set_models(models)
-        method = info.get("auth_method")
-        if method in ("api_key", "api_key_helper"):
-            billing = ("\n\nNote: Claude Code is signed in with an API key (Claude Console), so "
-                       "summaries are billed to that account, not your Claude plan. To use your "
-                       "plan, run  claude auth login  in PowerShell and sign in with your Claude account.")
-        elif method == "third_party":
-            billing = "\n\nNote: Claude Code is set up for a cloud provider, not your Claude plan."
-        else:
-            billing = "\n\nSummaries use your Claude plan and count toward the same usage limits as the Claude app."
-        model = self.settings.model.get().strip() or "Claude Code's default"
-        self.status.set(f"Claude Code is ready ({info.get('version', '').split(' ')[0]}).")
-        dialogs.showinfo("Claude Code Is Ready",
-                         f"Claude Code is installed and signed in.\n\nVersion: {info.get('version', '?')}\n"
-                         f"Program: {info.get('path', '?')}\nModel: {model} (choices: {', '.join(models)})" + billing)
-
     # ======================================================================
     # Recent videos and styles
     # ======================================================================
-    def remember(self, key, style=None, new_work=False):
-        """Save what we have about a video, so it can be opened again next time. If that
-        fails (disk full, folder gone), say so once: otherwise it would look kept, and isn't.
-        After Clear Recent Videos, the video still on screen is kept again only when there's
-        new work (a summary, an answer, a translation), not just for looking at it.
-        Returns False if it couldn't be saved."""
-        if not key or key not in self.cache:
-            return True
-        if style:
-            self.last_style[key] = style
-        if key in self.forgotten:
-            if not new_work:
-                return True
-            self.forgotten.discard(key)
-        if save_video(self.cache[key], self.summaries.get(key), self.qa.get(key), self.last_style.get(key)):
-            return True
+    def library_failed(self, error):
+        """The library couldn't be read or written: say so once a session (the notes are fine)."""
+        log.warning("Library problem", exc_info=error)
         if not self.save_warned:
             self.save_warned = True
             self.root.after_idle(lambda: dialogs.showwarning(
-                "Recent Videos Can't Be Saved",
-                f"This video couldn't be kept for Recent, because nothing could be written to\n"
-                f"{history_dir()}\n\nCheck that the disk isn't full. The summary itself is fine: "
-                "use Export Markdown or Copy to keep it.\n\n(This message appears once per session.)"))
-        return False
+                "Library Problem",
+                f"The library couldn't be used:\n\n{error}\n\nIt is kept in\n{library.db_path()}\n\n"
+                "Your notes are fine. If this keeps happening, use File > Rebuild Library from Folder."
+                "\n\n(This message appears once per session.)"))
 
     def load_saved(self, key):
-        """Bring a kept video into this session. False if it isn't kept or can't be read."""
-        kept = load_video(key)
+        """Bring a video from the library into this session. False if it isn't there."""
+        try:
+            kept = library.load(key)
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return False
         if not kept:
             return False
         self.cache[key] = kept.video
         self.summaries[key] = {**kept.summaries, **self.summaries.get(key, {})}
+        self.note_paths[key] = kept.paths
         if not self.qa.get(key):
             self.qa[key] = kept.questions
         if kept.style and key not in self.last_style:
@@ -927,12 +963,18 @@ class App:
         return True
 
     def fill_recent_menu(self, menu=None):
-        """The Recent button's list (or the one in the Video menu)."""
+        """The Recent button's list (or the one in the Video menu): the last videos opened or
+        exported, from the library."""
         menu = menu or self.recent_menu
         menu.delete(0, "end")
-        entries = recent_videos()
+        try:
+            entries = library.recent()
+        except (sqlite3.Error, OSError) as e:
+            entries = []
+            self.library_failed(e)
         if not entries:
-            menu.add_command(label="No Recent Videos Yet", state="disabled")
+            menu.add_command(label="No Videos in Your Library Yet" if not self.rebuilding
+                             else "Building Your Library...", state="disabled")
         short = lambda text, n: text if len(text) <= n else text[:n - 1].rstrip() + "…"
         for e in entries:
             label = short(str(e.get("title") or "Untitled video"), 70)
@@ -940,27 +982,30 @@ class App:
                 label += "   ·   " + short(str(e["channel"]), 30)
             menu.add_command(label=label, command=lambda k=e["key"]: self.open_recent(k))
         menu.add_separator()
-        menu.add_command(label="Clear Recent Videos...", command=self.clear_recent,
-                         state="normal" if entries or kept_video_files() else "disabled")
+        menu.add_command(label="Library...", command=self.search_library)
 
     def open_recent(self, key):
-        """Show a kept video: its last summary, the transcript and the questions."""
+        """Show a video from the library: the summary exported last, the transcript and the
+        questions. No download, no AI."""
         if self.busy:
             return
-        if key not in self.cache and not self.load_saved(key):
-            forget_video(key)   # its files too, not just its place in the list
-            dialogs.showwarning("Couldn't Open the Video",
-                                "The saved copy of this video couldn't be read, so it was removed "
-                                "from the Recent list. Paste its link and click Summarize instead.")
-            return
+        if not self.load_saved(key):
+            if key not in self.cache:
+                dialogs.showwarning("Couldn't Open the Video",
+                                    "This video isn't in the library any more. Paste its link and "
+                                    "click Summarize instead.")
+                return
         video = self.cache[key]
         self.url.set(video.url or key)
-        saved = [st for st in self.summaries.get(key, {}) if st in STYLES]
+        saved = list(self.summaries.get(key, {}))
         style = next((st for st in (self.last_style.get(key), self.style.get()) if st in saved),
                      saved[0] if saved else None)
-        self.status_note = self.transcript_note(video)
+        self.status_note = self.transcript_note(video) if video.text else \
+            "No transcript was kept (the note had none): Regenerate downloads it."
+
         if style:
-            self.style.set(style)
+            if style in STYLES:
+                self.style.set(style)
             self.show_saved_summary(key, style)
         else:
             self.video, self.summary, self.current_style, self.summary_done = video, None, None, False
@@ -971,15 +1016,23 @@ class App:
         self.ask_tab.show(self.qa.get(key, []))
         self.set_busy(False)
         self.tabs.select(0)
-        self.remember(key)  # now the most recent
+        try:
+            library.touch(key)   # now the most recent
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
         kept = f"Summaries kept: {', '.join(saved)}. " if saved else ""
-        self.status.set(f"Opened from Recent: no download and no AI. {kept}Click Regenerate for a new summary.")
+        self.status.set(f"Opened from your library: no download and no AI. {kept}{self.status_note} "
+                        "Click Regenerate for a new summary.")
 
     def show_saved_summary(self, key, style):
         video, summary = self.cache[key], self.summaries[key][style]
         self.video, self.summary, self.current_style, self.summary_done = video, summary, style, True
         self.summary_tab.show(video, summary, style)
-        self.note_name.set(with_style_suffix(video.base_name or shorten_title(video.title), style))
+        path = self.note_paths.get(key, {}).get(style)
+        if style not in STYLES and path:   # e.g. "Unknown style", from an old note's name
+            self.note_name.set(Path(path).stem)
+        else:
+            self.note_name.set(with_style_suffix(video.base_name or shorten_title(video.title), style))
         self.last_style[key] = style
         self.update_button_styles()
 
@@ -998,35 +1051,43 @@ class App:
                 or key not in self.cache:
             return
         self.show_saved_summary(key, style)
-        self.remember(key)
         self.status.set(f"This is the {style} summary you made before. Click Regenerate for a new one.")
 
-    def clear_recent(self):
-        count = len(kept_video_files())   # from the folder: a damaged index can't hide them
-        if not count or not dialogs.confirm(
-                "Clear Recent Videos",
-                f"Delete the {count} kept video{'s' if count != 1 else ''} from this PC?\n\n"
-                "Their transcripts, summaries and questions are removed. Notes you exported are not "
-                "affected. This can't be undone.", f"Delete {count} video{'s' if count != 1 else ''}",
-                danger=True):
-            return
-        forget_videos()
-        # Forget them in this session too, or the next save would write them back. The video
-        # on screen stays on screen, but isn't kept again unless there's new work on it.
-        shown = self.video.key if self.video else None
-        for kept in (self.cache, self.summaries, self.qa, self.last_style):
-            for key in [k for k in kept if k != shown]:
-                del kept[key]
-        if shown:
-            self.forgotten.add(shown)
-        self.status.set("Recent videos cleared.")
+    def remove_from_library(self, key=None, parent=None):
+        """Take a video out of the library: the one on screen, or key (from the Library window).
+        Its notes on disk are not touched. True if it was removed."""
+        key = key or (self.video.key if self.video else None)
+        try:
+            brief = library.kept_brief(key) if key else None
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return False
+        if not brief:
+            dialogs.showinfo("Remove from Library", "The video on screen isn't in your library. "
+                             "Videos are added when you export a note.", parent=parent)
+            return False
+        if not dialogs.confirm(
+                "Remove from Library",
+                f"Remove \"{brief[0]}\" from your library?\n\nIts transcript, summaries and "
+                "questions are removed from the library. Your exported notes are not touched: Rescan "
+                "in the Library window, or File > Rebuild Library from Folder, brings it back from them.",
+                "Remove", danger=True, parent=parent):
+            return False
+        try:
+            library.remove(key)
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return False
+        self.note_paths.pop(key, None)
+        self.status.set("Removed from your library. Your notes are still in their folder.")
+        self.refresh_library_window()
+        return True
 
     def clear_questions(self):
         if self.busy and self.jobs.kind == "ask":
             return
         key = self.video.key if self.video else None
         self.qa.pop(key, None)
-        self.remember(key)
         self.ask_tab.show([])
 
     def styles_changed(self, select=None):
@@ -1042,104 +1103,202 @@ class App:
     # ======================================================================
     # Copy and export
     # ======================================================================
-    def window_markdown(self, image_ref=None, include_transcript=False, include_qa=False, image_zoom=None):
+    def window_markdown(self, image_ref=None, include_qa=False, image_zoom=None):
         """The Summary tab as Markdown: the same lines in the same order, with headings, bold
-        text, bullets, timestamps (as links) and the thumbnail, including any edits you made.
-        Optionally followed by the questions and the transcript. image_zoom (e.g. "33%") shows
-        the thumbnail smaller, the way Typora does: <img ... style="zoom:33%;" />."""
+        text, bullets, timestamps (as links) and the thumbnail.
+        Then the show notes and the questions, if checked. image_zoom (e.g. "33%") shows the
+        thumbnail smaller, the way Typora does: <img ... style="zoom:33%;" />."""
         video = self.video
         url = video.url if video else ""
         title = video.title if video else "Video"
-        alt = re.sub(r"[\[\]]", "", title)
         image = image_ref or (video.thumb_url if video else "")
-        if image and image_zoom:
-            esc = lambda v: html.escape(str(v), quote=True)
-            image_md = (f'<a href="{esc(url)}"><img src="{esc(image)}" alt="{esc(alt)}" '
-                        f'style="zoom:{image_zoom};" /></a>')
-        else:
-            image_md = f"[![{alt}]({image})]({url})" if image else ""
+        image_md = thumbnail_markdown(title, image, url, image_zoom)
         if self.summary_tab.has_text():
             md = self.summary_tab.markdown(url, image_md)
         else:  # no summary yet (stopped, or still working): start with the video's details
-            meta = "  ·  ".join(x for x in ((f"Published {video.date}" if video and video.date else ""),
-                                           (video.channel if video else "")) if x)
+            meta = video_meta(video)
             md = (f"# {escape_plain(title)}\n\n" + (f"{escape_plain(meta)}\n\n" if meta else "")
                   + (f"<{url}>\n" if url and re.fullmatch(r"https?://[^\s<>]+", url) else ""))
+        if video and self.include_show_notes.get():
+            notes = shownotes.markdown(getattr(video, "description", ""))   # all of it
+            if notes:
+                md += f"\n{notes}"
         if include_qa and video:
             questions = AskTab.markdown(self.qa.get(video.key, []), url, video.duration)
             if questions:
                 md += f"\n## Questions\n\n{questions}\n"
-        transcript = self.transcript_tab.markdown(video) if include_transcript else ""
-        if transcript:
-            md += f"\n## Transcript\n\n{transcript}\n"
         return md
 
+    def summary_created(self):
+        """The day the summary shown was written ('2026-12-18'), or '' if not known."""
+        return self.summary.created if self.summary is not None else ""
+
     def copy_summary(self):
-        """Copy as Markdown: the summary (if there is one), plus the note properties (YAML),
-        the transcript and the questions and answers if they are ticked."""
+        """Copy as Markdown, the way Export Markdown writes the note: the note properties (YAML),
+        the summary (if there is one), and the show notes and questions if they are checked."""
         if not self.video and not self.summary_tab.has_text():
             self.status.set("Nothing to copy yet. Summarize a video first.")
             return
-        transcript, qa = self.include_transcript.get(), self.include_qa.get()
-        props = self.front_matter.get() and bool(self.video)
-        md = self.window_markdown(None, transcript, qa)
-        if props:
-            md = front_matter(self.video, self.current_style) + md
+        qa = self.include_qa.get()
+        md = self.window_markdown(None, qa)
+        if self.video:
+            md = front_matter(self.video, self.current_style, self.summary_created()) + md
         self.root.clipboard_clear()
         self.root.clipboard_append(md)
         has_summary = self.summary is not None or not self.video
-        parts = (["the YAML properties"] if props else []) + \
+        parts = (["the YAML properties"] if self.video else []) + \
             (["the summary"] if has_summary else ["the video details"]) + \
-            [name for name, on in (("the transcript", transcript and "## Transcript" in md),
+            [name for name, on in (("the show notes", "\n## Show Notes\n" in md),
                                    ("the Q&A", qa and "## Questions" in md)) if on]
         joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
         self.status.set(f"Copied {joined} to the clipboard as Markdown.")
 
     def export_markdown(self):
+        """Write the note (with its properties), the video's transcript file and the thumbnail,
+        add them to the library, and save the PDF if checked."""
         if not self.video or self.summary is None:
             dialogs.showinfo("Nothing to Export", "Summarize a video first.")
+            return
+        if self.rebuilding:
+            dialogs.showinfo("Library Is Being Rebuilt", "Your library is being rebuilt from the notes "
+                             "folder. Export again when it's done (see the status line).")
             return
         base = self.settings.output_dir.get().strip() or default_output_dir()
         typed = self.note_name.get().strip()
         file_name = (safe_name(typed) if typed else
                      with_style_suffix(shorten_title(self.video.title), self.current_style))
-        self.note_name.set(file_name)
-        target = note_path(self.video, base, file_name)
-        if target.exists() and not dialogs.confirm(
+        kept, earlier, where = self.export_target(self.video, self.current_style)
+        keep_beside = None   # "Keep both": the earlier note, which the new one mustn't replace
+        if where == "folder":   # a note of this video the library didn't know about
+            answer = dialogs.confirm(
+                "Replace Note",
+                f"Your notes folder already has a {self.current_style} note of this video "
+                f"(found by its link, not its name):\n\n{earlier}\n\nReplace it with this summary, "
+                "keeping its name? Or keep both: the new note is saved as "
+                f"\"{file_name}\" (numbered if that's the earlier note's name) and the earlier one stays.",
+                "Replace note", danger=True, other=("Keep both", "both"))
+            if answer is None:
+                return
+            if answer == "both":
+                keep_beside, kept, earlier = earlier, None, None
+        elif earlier and not dialogs.confirm(
+                "Replace Note",
+                f"This video already has a {self.current_style} note:\n\n{earlier}\n\n"
+                "Replace it with this summary? The new note takes its place and keeps its name, "
+                f"so the video still has one {self.current_style} note.",
+                "Replace note", danger=True):
+            return
+        target = kept or note_path(self.video, base, file_name)
+        if keep_beside and same_file(target, keep_beside):
+            target = numbered_note(target)   # 0.72: "Keep both" keeps both, whatever the names
+        self.note_name.set(target.stem)
+        if not earlier and target.exists() and not dialogs.confirm(
                 "Replace Note",
                 f"A note with this name already exists:\n\n{target}\n\n"
                 "Replace it? To keep both, choose Cancel, change the note name and export again.",
                 "Replace note", danger=True):
             return
-        transcript, qa = self.include_transcript.get(), self.include_qa.get()
+        qa = self.include_qa.get()
+        video, style = self.video, self.current_style
+        has_transcript = bool(video.text)
         image = {}
 
         def make_markdown(ref):
             image["ref"] = ref   # the thumbnail's place next to the note, for the PDF too
-            props = front_matter(self.video, self.current_style) if self.front_matter.get() else ""
-            return props + self.window_markdown(ref, transcript, qa, image_zoom=EXPORT_THUMB_ZOOM)
+            props = front_matter(video, style, self.summary_created(),
+                                 transcript_name(target) if has_transcript else None)
+            md = props + self.window_markdown(ref, qa, image_zoom=EXPORT_THUMB_ZOOM)
+            return md + (f"\n{transcript_link(target)}\n" if has_transcript else "")
 
         try:
-            md_path = export_note(self.video, base, file_name, make_markdown)
+            md_path = export_note(video, base, file_name, make_markdown, target)
+            write_transcript(video, md_path)
         except OSError as e:
             dialogs.showerror("Export Failed", f"Couldn't write the note:\n\n{e}")
             return
         self.last_note = md_path
         save_settings(self.current_settings())
-        saved = f"\"{md_path.name}\""
+        in_library = self.add_to_library(md_path, qa)
+        extras = ["its transcript file"] if has_transcript else []
         if self.settings.save_pdf.get():
             self.status.set("Saving the PDF...")
             self.root.update_idletasks()
-            if self.save_pdf(md_path, image.get("ref"), transcript, qa):
-                saved += " and its PDF"
-        self.status.set(f"Exported {saved}. Click Open folder to see it.")
+            if self.save_pdf(md_path, image.get("ref"), qa):
+                extras.append("the PDF")
+        saved = f"\"{md_path.name}\"" + (f" with {' and '.join(extras)}" if extras else "")
+        self.status.set(f"Exported {saved}" + (", and added it to your library." if in_library else ".")
+                        + " Click Open folder to see it.")
         play_ding()  # the note is written
 
-    def save_pdf(self, md_path, image_ref, transcript, qa):
+    def export_target(self, video, style, search_folder=True):
+        """Where this video's note in this style goes, found by the video's ID, never its name
+        (the AI may suggest a different name each time). Returns (path, earlier note, where).
+        search_folder=False: only what the library knows (no folder read, for the name shown
+        after a summary; Export looks in the folder):
+        - where "library": the library has a note of the video in this style in the output
+          folder: that file, same name (it is replaced: one note per video and style).
+        - where "folder": the library has none, but the output folder has a note of the video
+          in this style it doesn't know about (another copy of the program wrote it, or the
+          library is out of date): that file; Export asks whether to replace it or keep both.
+        - Notes of the video in other styles only: their folder, with the folder's name and this
+          style's ending (earlier note None).
+        - Nothing: (None, None, None), and the note is named from the Note name box."""
+        base = Path(self.settings.output_dir.get().strip() or default_output_dir()).expanduser()
+        try:
+            base = base.resolve()
+            paths = library.note_paths(video.key)
+        except (sqlite3.Error, OSError):
+            return None, None, None
+        notes = {}
+        for st, p in paths.items():
+            path = Path(p) if p else None
+            try:
+                if path and path.is_file() and path.resolve().is_relative_to(base):
+                    notes[st] = path
+            except OSError:
+                continue
+        if style in notes:
+            return notes[style], notes[style], "library"
+        found = []
+        if search_folder:
+            try:
+                found = notes_for_video(base, video.key, skip=library.known_paths())
+            except (sqlite3.Error, OSError) as e:   # the library alone decides, as without a folder search
+                log.warning("Couldn't look for notes of %s in %s: %s", video.key, base, e)
+        same = next((path for st, path in found if st == style), None)
+        if same:
+            return same, same, "folder"
+        folders = sorted(notes.values()) + [path for _st, path in found]
+        if not folders:
+            return None, None, None
+        folder = folders[0].parent
+        name = re.sub(r" \(\d+\)$", "", folder.name)   # "Solar (2)": a second video called Solar
+        return folder / f"{with_style_suffix(name, style)}.md", None, None
+
+    def add_to_library(self, md_path, qa):
+        """Keep the exported note in the library: the video, the summary as exported and, if
+        Q&A was checked, the questions. True if kept."""
+        from ..library_import import parse_note
+        video, style = self.video, self.current_style
+        note = parse_note(self.summary_tab.markdown(video.url, ""))   # the summary without its header
+        summary = (self.summary or Answer("")).with_text(note.summary if note else self.summary.text)
+        try:
+            library.save_export(video, style, summary, md_path, self.qa.get(video.key, []) if qa else None)
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return False
+        self.unexported.discard((video.key, style))
+        self.summaries.setdefault(video.key, {})[style] = summary
+        self.note_paths.setdefault(video.key, {})[style] = str(md_path)
+        self.refresh_library_window()
+        return True
+
+    def save_pdf(self, md_path, image_ref, qa):
         """The note as a PDF next to it, with bookmarks. The PDF leaves out the YAML properties
-        (they're for Markdown apps). Says why if it can't be saved; the note is saved anyway."""
+        (they're for Markdown apps) and the transcript (it has a file of its own). Says why if
+        it can't be saved; the note is saved anyway."""
         pdf_path = md_path.with_suffix(".pdf")
-        md = self.window_markdown(image_ref, transcript, qa)
+        md = self.window_markdown(image_ref, qa)
         try:
             write_pdf(md, pdf_path, base_folder=md_path.parent, title=self.video.title,
                       author=self.video.channel or "")
@@ -1154,6 +1313,146 @@ class App:
             dialogs.showwarning("PDF Not Saved", f"The note was saved, but the PDF couldn't be made:\n\n"
                                 f"{type(e).__name__}: {e}\n\nDetails are in the log file:\n{LOG_FILE}")
         return False
+
+    # ======================================================================
+    # The library: search, rebuild
+    # ======================================================================
+    def search_library(self):
+        """The Library window (Ctrl+K). Only one: a second call brings it to the front."""
+        win = self.library_window
+        if win is not None and win.alive():
+            win.raise_()
+            return
+        self.library_window = LibraryWindow(self)
+
+    def refresh_library_window(self):
+        if self.library_window is not None and self.library_window.alive():
+            self.library_window.refresh()
+
+    def library_parent(self):
+        """Dialogs about the library go over the Library window when it's open."""
+        win = self.library_window
+        return win.win if win is not None and win.alive() else None
+
+    def first_run_library(self):
+        """The first time 0.70 or later runs: build the library from the notes folder (and the
+        Recent videos kept by 0.61 and earlier), in the background."""
+        try:
+            if library.exists():
+                return
+            library.connect().close()   # created, so this happens once
+        except (sqlite3.Error, OSError) as e:
+            self.library_failed(e)
+            return
+        folder = Path(self.settings.output_dir.get().strip() or default_output_dir()).expanduser()
+        if folder.is_dir() and any(folder.rglob("*.md")):
+            self.start_rebuild(folder, "first")
+
+    def rebuild_library(self):
+        """File > Rebuild Library from Folder: read every note in a folder and replace the library."""
+        if self.rebuilding:
+            return
+        from tkinter import filedialog
+        start = Path(self.settings.output_dir.get().strip() or default_output_dir()).expanduser()
+        folder = filedialog.askdirectory(parent=self.root, title="Rebuild Library from Folder",
+                                         initialdir=str(start) if start.is_dir() else None, mustexist=True)
+        if not folder:
+            return
+        if not dialogs.confirm(
+                "Rebuild Library",
+                f"Rebuild your library from the notes in\n{folder}?\n\nThe library is replaced by what "
+                "those notes hold (a note you edited counts as edited). Videos that aren't in this "
+                "folder are taken out of the library. Nothing in the folder is changed.", "Rebuild"):
+            return
+        self.start_rebuild(Path(folder))
+
+    def rescan_library(self, folder=None):
+        """Rescan (the Library window, or a new output folder): add the notes in the folder that
+        the library doesn't have, and find notes it lost track of. Nothing is taken out."""
+        if self.rebuilding:
+            return
+        folder = Path(folder or self.settings.output_dir.get().strip() or default_output_dir()).expanduser()
+        if not folder.is_dir():
+            dialogs.showinfo("Folder Doesn't Exist", f"{folder}\n\nThere are no notes to read there.")
+            return
+        self.start_rebuild(folder, "rescan")
+
+    def offer_rescan(self, folder):
+        """The output folder was changed: if it has notes the library doesn't know, offer to add them."""
+        folder = Path(folder).expanduser()
+        if self.rebuilding or not folder.is_dir():
+            return
+        try:
+            new = new_notes(folder)   # only what a rescan would add (0.72)
+        except (sqlite3.Error, OSError) as e:
+            log.warning("Couldn't look for new notes in %s: %s", folder, e)
+            return
+        if new and dialogs.confirm(
+                "Add Notes to Your Library",
+                f"{folder}\n\nhas {new} note{'s' if new != 1 else ''} your library doesn't have. Add "
+                f"{'them' if new != 1 else 'it'} to your library? Nothing is taken out of the library, and "
+                "nothing in the folder is changed.", "Add to library", default="action"):
+            self.start_rebuild(folder, "rescan")
+
+    REBUILD_WORDS = {"first": "Building your library", "rebuild": "Rebuilding your library",
+                     "rescan": "Reading new notes into your library"}
+
+    def start_rebuild(self, folder, mode="rebuild"):
+        self.rebuilding = True
+        self.status.set(f"{self.REBUILD_WORDS[mode]} from {folder}...")
+        self.jobs.start_side_job(run_rebuild, str(folder), str(history_dir()), mode)
+        self.refresh_library_window()
+
+    def on_rebuild_progress(self, value):
+        done, total, mode = value
+        self.status.set(f"{self.REBUILD_WORDS[mode]}: {done} of {total} notes read...")
+
+    def on_rebuild_done(self, value):
+        result, error, mode = value
+        self.rebuilding = False
+        self.refresh_library_window()
+        if error:
+            self.status.set("The library couldn't be read from the folder (see the message).")
+            dialogs.showerror("Library Not Built" if mode != "rescan" else "Notes Not Added",
+                              f"The notes couldn't be read into the library:\n\n{error}\n\n"
+                              "Nothing was changed. Details are in the log file.", parent=self.library_parent())
+            return
+        if mode == "rescan":
+            report, merged = result
+            lines = [f"Read {report.notes} note{'s' if report.notes != 1 else ''} of {report.videos} "
+                     f"video{'s' if report.videos != 1 else ''} in\n{report.folder}"]
+            plural = lambda n, one, many: f"{n} {one if n == 1 else many}"
+            changes = [plural(n, one, many) for n, one, many in (
+                (merged.videos, "video added", "videos added"),
+                (merged.notes, "note added to a video already kept", "notes added to videos already kept"),
+                (merged.moved, "moved note found again", "moved notes found again")) if n]
+            lines.append("Added to your library: " + ", ".join(changes) + "." if changes
+                         else "Your library already had all of them.")
+            if report.unreadable:
+                lines.append("Not read:\n  " + "\n  ".join(f"{Path(p).name}: {why}" for p, why in report.unreadable[:15]))
+            self.status.set("Rescan done: " + (", ".join(changes) if changes else "nothing new") + ".")
+            dialogs.showinfo("Rescan Done", "\n\n".join(lines), parent=self.library_parent())
+            return
+        report, first = result, mode == "first"
+        lines = [f"{report.videos} video{'s' if report.videos != 1 else ''} from {report.notes} "
+                 f"note{'s' if report.notes != 1 else ''} in\n{report.folder}"]
+        if report.from_recent:
+            lines.append(f"{report.from_recent} completed from the Recent videos kept by earlier versions "
+                         "(their transcripts and descriptions).")
+        if report.without_transcript:
+            lines.append(f"{len(report.without_transcript)} without a transcript (the note had none); "
+                         "Regenerate downloads it:\n  " + "\n  ".join(report.without_transcript[:15])
+                         + ("\n  ..." if len(report.without_transcript) > 15 else ""))
+        if report.duplicates:
+            lines.append("Notes for the same video and style; the newest was used:\n  " + "\n  ".join(
+                f"{Path(kept).name}  (not {Path(skipped).parent.name}\\{Path(skipped).name})"
+                for kept, skipped in report.duplicates))
+        if report.unreadable:
+            lines.append("Not read:\n  " + "\n  ".join(f"{Path(p).name}: {why}" for p, why in report.unreadable[:15]))
+        self.status.set(f"Library {'built' if first else 'rebuilt'}: {report.videos} videos. "
+                        "Open them from Recent Videos or the Library window (Ctrl+K).")
+        dialogs.showinfo("Library Built" if first else "Library Rebuilt", "\n\n".join(lines),
+                         parent=self.library_parent())
 
     def open_output_dir(self):
         folder = Path(self.settings.output_dir.get().strip() or default_output_dir()).expanduser()
@@ -1181,6 +1480,7 @@ class App:
         osc.bind_shortcut(root, "c", self.copy_summary, shift=True)
         osc.bind_shortcut(root, "v", self.paste_link_box, shift=True)
         osc.bind_shortcut(root, "r", self.regenerate)
+        osc.bind_shortcut(root, "k", self.search_library)
         osc.bind_shortcut(root, "l", self.focus_link)
         osc.bind_shortcut(root, "comma", self.open_settings)
         # Ctrl+Enter summarizes, except while typing in a text box (where Enter is a new line)
@@ -1218,7 +1518,7 @@ class App:
 
     def check_setup(self):
         """Help > Check Setup: the --doctor checks, in the background (they run other programs)."""
-        self.status.set("Checking the setup (Python, yt-dlp, the JavaScript runtime, fpdf2, Claude Code)...")
+        self.status.set("Checking the setup (Python, yt-dlp, the JavaScript runtime, fpdf2)...")
         self.jobs.start_side_job(run_doctor)
 
     def on_doctor_done(self, results):
@@ -1255,9 +1555,18 @@ class App:
             dialogs.showinfo("Log File", f"There's no log file yet. It will be kept here:\n{LOG_FILE}")
 
     def on_close(self):
+        if self.unexported:
+            count = len(self.unexported)
+            if not dialogs.confirm(
+                    "Close Without Exporting",
+                    f"{count} summar{'ies' if count != 1 else 'y'} you wrote in this session "
+                    f"{'have' if count != 1 else 'has'} not been exported. Only exported videos are "
+                    "kept in your library, so closing now loses "
+                    f"{'them' if count != 1 else 'it'}.\n\nClose anyway?", "Close without exporting",
+                    danger=True):
+                return
         if self.busy and self.jobs.token is not None:
-            # stop the job: this also ends a Claude Code process, which would otherwise go on
-            # writing (and using your plan) after the window is gone
+            # stop the job, so it doesn't go on after the window is gone
             self.jobs.token.cancel()
         if self.save_job:
             self.root.after_cancel(self.save_job)

@@ -1,4 +1,5 @@
 """Settings you may want to change, file locations, the service presets and the log file."""
+import contextlib
 import json
 import logging
 import logging.handlers
@@ -76,9 +77,18 @@ def _fallback_data_folder():
 
 
 def _writable_folder(folder):
-    """Create folder if needed, and check a file can be written in it."""
+    """Check a file can be written in folder. A folder made only for the check is removed
+    again (0.73): it's made when the program first writes there (the lock, the log, the
+    settings), so reading the program's code (the tests, a script) leaves no empty app_data."""
+    if not folder.exists():   # a folder you can make is one you can write in
+        try:
+            folder.mkdir(parents=True)
+        except OSError:
+            return False
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+        return True
     try:
-        folder.mkdir(parents=True, exist_ok=True)
         probe = folder / ".write_test"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
@@ -88,8 +98,8 @@ def _writable_folder(folder):
 
 
 def choose_data_folder():
-    """(folder, problem): the app_data folder next to the program, created if it doesn't
-    exist yet; or, if that folder can't be written to, the fallback folder and the reason."""
+    """(folder, problem): the app_data folder next to the program; or, if that folder can't be
+    written to, the fallback folder and the reason. Neither is created here (0.73)."""
     portable = program_folder() / DATA_FOLDER_NAME
     if _writable_folder(portable):
         return portable, None
@@ -129,8 +139,6 @@ BUILTIN_SERVICES = {
     "OpenRouter": {"server": "https://openrouter.ai/api/v1", "model": "openrouter/free", "router": True,
                    "key_env": "OPENROUTER_API_KEY", "key_site": "openrouter.ai", "context": 32000,
                    "auto_filter": ":free"},
-    "Claude Code": {"server": "claude", "model": "sonnet", "claude_code": True, "context": 200000,
-                    "models": ["sonnet", "haiku", "opus"]},
     "Custom": {"server": "", "model": "auto", "local": True},
 }
 
@@ -150,9 +158,6 @@ def _clean_preset(preset):
     for name in ("key_env", "key_site", "auto_filter"):
         if name in preset and not isinstance(preset[name], str):
             del preset[name]
-    if "models" in preset and not (isinstance(preset["models"], list)
-                                   and all(isinstance(m, str) for m in preset["models"])):
-        del preset["models"]
     if preset.get("key_env") and not preset.get("key_site"):
         preset["key_site"] = "the service's website"
     return preset
@@ -235,6 +240,7 @@ def setup_logging():
     """Keep a small log file in the app_data folder (errors and a few measurements, never
     API keys), so a problem leaves a trace even when no message box showed it."""
     try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         handler = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=500_000, backupCount=1,
                                                        encoding="utf-8")
     except OSError:

@@ -1,7 +1,7 @@
 """Starts the program: python -m rxvideo, or the rx_video_summarizer.py launcher.
 
-    --doctor   check Python, yt-dlp, the JavaScript runtime, curl_cffi, Pillow, fpdf2 and
-               Claude Code, and print what to fix. The .exe prints into the command prompt it
+    --doctor   check Python, yt-dlp, the JavaScript runtime, curl_cffi, Pillow and fpdf2,
+               and print what to fix. The .exe prints into the command prompt it
                was started from; started any other way, it shows the report in a window.
 
 Only one window opens per app_data folder: starting the program again brings it to the front."""
@@ -68,7 +68,7 @@ def main(argv=None):
     except ImportError:
         raise SystemExit(
             f"Tkinter (needed for the window) is missing from this Python: {sys.executable}\n"
-            "Windows: run the Python installer again, choose Modify, and tick 'tcl/tk and IDLE'.\n"
+            "Windows: run the Python installer again, choose Modify, and check 'tcl/tk and IDLE'.\n"
             "Linux: sudo apt install python3-tk") from None
     if sys.platform.startswith("win"):
         import ctypes

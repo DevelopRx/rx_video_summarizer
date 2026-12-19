@@ -15,7 +15,7 @@ from urllib.parse import unquote
 
 from .config import asset_path, log
 from .export import IMAGES_DIR
-from .mdtext import CodeFences, restore_code
+from .mdtext import LINK_SCHEMES, CodeFences, restore_code   # links only open web pages, as in notes
 
 PAGE_FORMAT = "A4"
 FONT = "OpenSans"   # Open Sans, in the assets folder (SIL Open Font License, see OFL.txt)
@@ -53,7 +53,6 @@ _ENTITY = re.compile(r"&(?:lt|gt|amp|quot|apos|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});"
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 # Characters a file name in _images never has: separators, a drive's ":", control characters
 _NOT_IN_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
-LINK_SCHEMES = ("https://", "http://")   # links in a PDF only open web pages
 
 
 def _decode_entities(text):
@@ -69,23 +68,38 @@ def _plain(text):
     return _decode_entities(_ESCAPED.sub(r"\1", text)).strip()
 
 
-def _inline(text):
-    """One line of Markdown as HTML: links, <links>, `code`, **bold** and *italics*."""
-    keep = []
+_HELD = re.compile(r"\x00(\d+)\x00")
+
+
+def _inline(text, keep=None):
+    """One line of Markdown as HTML: links, <links>, `code`, **bold** and *italics*.
+    Finished pieces (code, links) are held aside as \\x00<n>\\x00 while the rest is worked on.
+    A link's text is worked on by a call of its own, which shares `keep`: the text can hold
+    pieces held already (`code` in a link), so they are put back only at the end, by the
+    first call."""
+    top = keep is None
+    if top:
+        keep = []
+        text = text.replace("\x00", "")   # (never in a note: it would be read as a held piece)
 
     def hold(piece):
         keep.append(piece)
         return f"\x00{len(keep) - 1}\x00"
 
     text = _CODE.sub(lambda m: hold(f"<code>{html.escape(m.group(1))}</code>"), text)
-    text = _LINK.sub(lambda m: hold(_link(m.group(2), _inline(m.group(1)))), text)
+    text = _LINK.sub(lambda m: hold(_link(m.group(2), _inline(m.group(1), keep))), text)
     text = _AUTOLINK.sub(lambda m: hold(f'<a href="{html.escape(m.group(1), quote=True)}">'
                                         f"{html.escape(m.group(1))}</a>"), text)
     text = _ESCAPED.sub(lambda m: hold(html.escape(m.group(1))), text)
     text = html.escape(_decode_entities(text), quote=False)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
-    return re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
+    if not top:
+        return text
+
+    def put_back(m):   # a held piece can hold earlier pieces (a link's text with its code)
+        return _HELD.sub(put_back, keep[int(m.group(1))])
+    return _HELD.sub(put_back, text)
 
 
 def _link(href, label_html):
@@ -142,8 +156,17 @@ def markdown_to_html(md, base_folder=None):
     fences = CodeFences()
 
     def end_para():
+        # a line ending in two spaces is a line break, as in Markdown apps:
+        # the show notes keep the description's own lines that way
         if para:
-            out.append(f"<p{_SPACED}>{_inline(' '.join(para))}</p>")
+            lines, line = [], []
+            for text, brk in para:
+                line.append(text)
+                if brk:
+                    lines.append(line)
+                    line = []
+            lines = [part for part in (*lines, line) if part]
+            out.append(f"<p{_SPACED}>{'<br>'.join(_inline(' '.join(part)) for part in lines)}</p>")
             para.clear()
 
     def end_lists(depth=0):
@@ -208,7 +231,7 @@ def markdown_to_html(md, base_folder=None):
         if lists:   # a line that continues the last list item
             out[-1] = out[-1][:-5] + " " + _inline(stripped) + "</li>"
             continue
-        para.append(stripped)
+        para.append((stripped, line.endswith("  ")))
     end_para()
     end_lists()
     if code is not None:

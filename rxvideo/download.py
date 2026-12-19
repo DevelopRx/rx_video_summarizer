@@ -35,6 +35,7 @@ from .errors import (
 from .links import _set_query, is_video_link, site_name, video_key
 from .messages import caption_error_text
 from .models import Video
+from .shownotes import parse as parse_show_notes
 
 log = logging.getLogger(__name__)
 
@@ -181,7 +182,8 @@ def _ydl_attempts(site):
 def download_captions(ydl, fmt):
     """Download one caption track: list of (start_seconds, text). Raises EmptyCaptions or
     NotCaptions when the file isn't usable, so the next track can be tried."""
-    raw = ydl.urlopen(fmt["url"]).read().decode("utf-8", errors="replace")
+    with ydl.urlopen(fmt["url"]) as resp:   # closed at once, not when Python gets to it
+        raw = resp.read().decode("utf-8", errors="replace")
     if not raw.strip():
         raise EmptyCaptions()
     kind = _caption_format(raw, fmt.get("ext"))
@@ -228,7 +230,7 @@ def _no_tracks(info, site, warnings):
 
 def _first_good_track(ydl, page, tracks, check):
     """Download tracks in order until one has text in its stated language (if every one is
-    mislabelled, the first with text is used). Sets page.track, page.problems, page.blocked."""
+    mislabeled, the first with text is used). Sets page.track, page.problems, page.blocked."""
     youtube, fallback = page.site == "YouTube", None
     for fmt, kind, code, original in tracks:
         if original and youtube:  # never let a translation sneak in as the "original" transcript
@@ -291,7 +293,8 @@ def _read_page(opts, url, site, lang, check, warnings):
         _first_good_track(ydl, page, tracks, check)
         if site != "YouTube" and info.get("thumbnail"):
             try:
-                page.thumb = ydl.urlopen(info["thumbnail"]).read()
+                with ydl.urlopen(info["thumbnail"]) as resp:
+                    page.thumb = resp.read()
             except Exception:
                 page.thumb = None
         if page.track and site == "YouTube" and not is_english(page.track.code):
@@ -354,6 +357,10 @@ def _video_from(page, url):
     info, track = page.info, page.track
     chapters = tuple((int(c.get("start_time") or 0), str(c.get("title")).strip())
                      for c in info.get("chapters") or [] if isinstance(c, dict) and c.get("title"))
+    description = str(info.get("description") or "")[:20_000]
+    duration = int(info.get("duration") or 0)
+    if not chapters and description:   # Rumble, and YouTube videos it gives no chapters for
+        chapters = parse_show_notes(description, duration, url).chapters
     starts = [t for t, _ in chapters]
     formats = (info.get("subtitles") or {}).get(track.code) or \
         (info.get("automatic_captions") or {}).get(f"{track.code}-orig") or []
@@ -373,7 +380,9 @@ def _video_from(page, url):
         language_code=track.code,
         language=language_name(track.code, formats),
         is_english=is_english(track.code),
-        duration=int(info.get("duration") or 0),
+        duration=duration,
+        views=_count(info.get("view_count")),
+        description=description,
         text=track.text,
         paras=tuple(make_paragraphs(track.segments, breaks=starts)),
         chapters=chapters,
@@ -381,6 +390,11 @@ def _video_from(page, url):
         paras_en=tuple(make_paragraphs(page.segments_en, breaks=starts)) if page.segments_en else None,
         translated_by="YouTube" if page.text_en else None,
     )
+
+
+def _count(value):
+    """A count from the video's page (views), or 0 if it isn't a number."""
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
 
 
 def fetch_thumbnail(video):

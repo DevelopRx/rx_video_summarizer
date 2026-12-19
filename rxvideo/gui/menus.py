@@ -19,6 +19,8 @@ class MenuBar:
         self.file.add_command(label="Copy Note as Markdown", accelerator=osc.accel("C", shift=True),
                               command=app.copy_summary)
         self.file.add_command(label="Open Output Folder", command=app.open_output_dir)
+        self.file.add_separator()
+        self.file.add_command(label="Rebuild Library from Folder...", command=app.rebuild_library)
         if osc.IS_WIN:
             self.file.add_separator()
             self.file.add_command(label=osc.SETTINGS_LABEL, accelerator=osc.accel("comma"),
@@ -67,6 +69,8 @@ class MenuBar:
         video.add_separator()
         recent = tk.Menu(video, tearoff=0, postcommand=lambda: app.fill_recent_menu(recent))
         video.add_cascade(label="Recent Videos", menu=recent)
+        video.add_command(label="Library...", accelerator=osc.accel("K"), command=app.search_library)
+        video.add_command(label="Remove from Library...", command=app.remove_from_library)
         video.add_separator()
         video.add_command(label="Ask a Question", accelerator=osc.accel("3"), command=lambda: app.select_tab(2))
         video.add_command(label="Clear Questions", command=app.clear_questions)
@@ -93,7 +97,7 @@ class MenuBar:
             widget.event_generate(event)
 
     def update_state(self):
-        """Grey out what can't be done while a job runs, and Stop while none does."""
+        """Gray out what can't be done while a job runs, and Stop while none does."""
         busy = self.app.busy
         for label, enabled in (("Summarize", not busy), ("Regenerate", not busy), ("Stop", busy),
                                ("Recent Videos", not busy)):

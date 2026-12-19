@@ -1,5 +1,5 @@
 """Small window parts: tooltips, message and confirmation dialogs, a scrolled text box with a
-themed scroll bar, the window icon and the clipboard. Colours come from theme.palette."""
+themed scroll bar, the window icon and the clipboard. Colors come from theme.palette."""
 
 import re
 import sys
@@ -24,8 +24,8 @@ UI_FONT_NAMES = ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "
 
 
 # Things in a message that you can click to copy: web links, indented command lines,
-# and commands set off by two spaces ("run  claude update  in PowerShell").
-_COMMAND = (r"(?:\"[^\"\n]+\"|claude|conda|pip|py|python[\w.]*|irm|winget|ollama|yt-dlp|setx?)"
+# and commands set off by two spaces ("run  ollama list  in PowerShell").
+_COMMAND = (r"(?:\"[^\"\n]+\"|conda|pip|py|python[\w.]*|irm|winget|ollama|yt-dlp|setx?)"
             r"(?=\s|$)")   # how a command starts: a program name, or a quoted path
 
 
@@ -135,7 +135,7 @@ class ScrolledText(tk.Text):
 
 class MessageDialog:
     """Like Tk's message boxes, but the text can be selected and copied, links and commands
-    in it are in the link colour (click one to copy it), and it follows light and dark mode."""
+    in it are in the link color (click one to copy it), and it follows light and dark mode."""
 
     ICONS = {"error": "::tk::icons::error", "warning": "::tk::icons::warning",
              "info": "::tk::icons::information"}

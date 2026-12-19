@@ -9,7 +9,7 @@ Style names used by the window:
     Subtle.TButton      a quiet button without a frame (Show settings, Open folder)
     Card.T*             widgets inside a card (the Settings panel): surface background
     Muted.TLabel        secondary text;  Status.T* the status bar
-    Filled.TEntry       a box filled in by the program (Note name): grey until you click in it
+    Filled.TEntry       a box filled in by the program (Note name): gray until you click in it
 """
 import tkinter as tk
 from tkinter import font as tkfont
@@ -18,7 +18,7 @@ from tkinter import ttk
 from . import conventions as osc
 from .tokens import SIZE, SPACE, TYPE_PT, Palette
 
-palette = Palette(dark=False)   # the colours in use now (theme.palette.text, ...)
+palette = Palette(dark=False)   # the colors in use now (theme.palette.text, ...)
 _fonts = {}   # named fonts made here; kept, because Tk deletes a named font with its Python object
 
 # Tk's own named fonts that the window uses: set to the type ramp's body size
@@ -56,7 +56,7 @@ def sync_fonts():
         _fonts[name].configure(size=max(6, body + extra), weight=weight)
 
 
-# ----- colours -----
+# ----- colors -----
 def resolve(mode):
     """True for dark, from the Appearance setting: "light", "dark" or "system"."""
     if mode == "dark":
@@ -101,7 +101,7 @@ def _style_ttk(s, p):
     s.configure("Empty.TLabel", background=p.surface, foreground=p.text_muted)
     s.configure("EmptyTitle.TLabel", background=p.surface, foreground=p.text, font="AppSubtitle")
     s.configure("Empty.TFrame", background=p.surface)
-    # buttons: secondary, primary (accent), emphasised, subtle
+    # buttons: secondary, primary (accent), emphasized, subtle
     pad = (SPACE.sm, SPACE.xxs + 1)
     s.configure("TButton", padding=pad, background=p.surface, foreground=p.text, bordercolor=p.border_strong,
                 lightcolor=p.surface, darkcolor=p.surface, focusthickness=1, focuscolor=p.focus, anchor="center",
@@ -158,7 +158,7 @@ def _style_ttk(s, p):
                   indicatorbackground=[("pressed", p.surface_alt), ("selected", p.surface)],
                   upperbordercolor=[("focus", p.focus)], lowerbordercolor=[("focus", p.focus)],
                   foreground=[("disabled", p.disabled_text)])
-    # tabs: the one you're on in the surface colour (the brightest in light and dark), bold, with
+    # tabs: the one you're on in the surface color (the brightest in light and dark), bold, with
     # full-strength text; the others on the window background, in muted text
     s.configure("App.TNotebook", background=p.bg, bordercolor=p.border, tabmargins=(0, SPACE.xxs, 0, 0),
                 lightcolor=p.surface, darkcolor=p.surface)
@@ -183,7 +183,7 @@ def _style_ttk(s, p):
 
 
 def _defaults_for_new_widgets(root, p):
-    """Colours for classic Tk widgets created from now on (dialogs, menus, the lists of drop-down boxes)."""
+    """Colors for classic Tk widgets created from now on (dialogs, menus, the lists of drop-down boxes)."""
     for pattern, values in (
             ("*Text", dict(background=p.surface, foreground=p.text, insertBackground=p.text,
                            selectBackground=p.accent, selectForeground=p.on_accent,
@@ -201,8 +201,8 @@ def _defaults_for_new_widgets(root, p):
 
 
 def style_text(widget, p=None):
-    """A classic Text or Listbox in the current colours, with a 1 px border that turns into
-    the focus colour when it has the keyboard."""
+    """A classic Text or Listbox in the current colors, with a 1 px border that turns into
+    the focus color when it has the keyboard."""
     p = p or palette
     options = dict(background=p.surface, foreground=p.text, selectbackground=p.accent,
                    selectforeground=p.on_accent, highlightthickness=SIZE.border,
@@ -222,7 +222,7 @@ def style_menu(menu, p=None):
 
 
 def restyle_tree(widget):
-    """Restyle an open window and everything in it: classic Tk widgets get the current colours,
+    """Restyle an open window and everything in it: classic Tk widgets get the current colors,
     widgets with a _restyle(palette) function (the reading boxes) run it, and on Windows the
     title bar matches."""
     try:
@@ -249,7 +249,7 @@ def restyle_tree(widget):
 
 
 def _style_popdown(combobox):
-    """A drop-down box's list was made with the colours of its time: give it the current ones."""
+    """A drop-down box's list was made with the colors of its time: give it the current ones."""
     popdown = combobox.tk.eval(f"ttk::combobox::PopdownWindow {combobox}")
     combobox.tk.call(f"{popdown}.f.l", "configure", "-background", palette.surface, "-foreground", palette.text,
                      "-selectbackground", palette.accent, "-selectforeground", palette.on_accent)

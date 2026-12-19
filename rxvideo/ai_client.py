@@ -1,9 +1,9 @@
 """The AI client: talking to OpenAI-compatible servers (Strata, LM Studio, Ollama, Gemini, Groq,
-OpenRouter, ...), streaming answers, choosing the model and finding its context length. Claude
-Code isn't a web server; chat() hands its requests to claude_code.py."""
+OpenRouter, ...), streaming answers, choosing the model and finding its context length."""
 import contextlib
 import datetime
 import email.utils
+import http.client
 import json
 import logging
 import re
@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import claude_code, compat
+from . import compat
 from .config import (
     DEFAULT_MODEL,
     REQUEST_TIMEOUT,
@@ -27,8 +27,9 @@ from .errors import (
     AIError,
     BadResponse,
     Blocked,
-    Cancelled,
+    Canceled,
     ContextOverflow,
+    Disconnected,
     EmptyAnswer,
     KeyRejected,
     ModelNotFound,
@@ -55,20 +56,20 @@ class CancelToken:
         self.lock = threading.Lock()
         self.resp = None
 
-    def cancelled(self):
+    def canceled(self):
         return self.event.is_set()
 
     def check(self):
         if self.event.is_set():
-            raise Cancelled()
+            raise Canceled()
 
     def wait(self, seconds):
-        """Sleep, but wake up (and raise Cancelled) as soon as Stop is clicked."""
+        """Sleep, but wake up (and raise Canceled) as soon as Stop is clicked."""
         if self.event.wait(seconds):
-            raise Cancelled()
+            raise Canceled()
 
     def attach(self, resp):
-        """resp: an HTTP response, or anything with close() (a Claude Code process)."""
+        """resp: an HTTP response, or anything with close()."""
         with self.lock:
             self.resp = resp
         if self.event.is_set():
@@ -102,6 +103,10 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_SafeRedirects)
+
+# The server hung up after the request was sent (a local server that ran out of memory or
+# crashed, say). urllib passes these on as they are, not as a URLError.
+_DROPPED = (http.client.HTTPException, ConnectionError)
 
 
 def retry_after_seconds(value):
@@ -157,6 +162,14 @@ def _open(url, api_key, payload=None, timeout=REQUEST_TIMEOUT, service="the serv
         raise Unreachable(service=service, base=base, local=local, reason=e.reason) from None
     except (socket.timeout, TimeoutError):
         raise TooSlow(service=service) from None
+    except _DROPPED as e:
+        raise Disconnected(service=service, local=is_local_server(url), reason=_reason(e)) from None
+
+
+def _reason(error):
+    """A dropped connection's error in a few words, e.g. 'RemoteDisconnected'."""
+    text = str(error).strip()
+    return f"{type(error).__name__}: {text}" if text else type(error).__name__
 
 
 def _request(url, api_key, payload=None, timeout=REQUEST_TIMEOUT, service="the server"):
@@ -167,6 +180,8 @@ def _request(url, api_key, payload=None, timeout=REQUEST_TIMEOUT, service="the s
             return json.loads(resp.read().decode("utf-8"))
     except (socket.timeout, TimeoutError):
         raise TooSlow(service=service) from None
+    except _DROPPED as e:
+        raise Disconnected(service=service, local=is_local_server(url), reason=_reason(e)) from None
     except json.JSONDecodeError:
         raise BadResponse(service=service, kind="json") from None
 
@@ -238,13 +253,15 @@ def _stream_error(error, service):
     return ServerError(str(error), service=service)
 
 
-def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the server"):
+def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the server", local=False):
     """Read a streamed (server-sent events) answer, passing new text to on_text as it
     arrives. If the server sends a normal answer instead, it is passed on all at once.
-    Returns an Answer."""
+    Returns an Answer. If the server hangs up part-way, the text so far is returned as an
+    incomplete answer; with no text yet, Disconnected is raised."""
     filt, parts, started = ThinkFilter(), [], False
     finish, usage = None, None
     streamed = ended = False   # streamed: server-sent events; ended: the [DONE] line arrived
+    dropped = False            # the server hung up part-way
 
     def emit(text, final=False):
         nonlocal started
@@ -311,10 +328,17 @@ def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the serv
                     emit(content)
     except (socket.timeout, TimeoutError):
         raise TooSlow(service=service) from None
+    except _DROPPED as e:
+        if cancel is not None and cancel.canceled():   # Stop cut the connection
+            raise Canceled() from None
+        if not "".join(parts).strip():
+            raise Disconnected(service=service, local=local, reason=_reason(e)) from None
+        log.warning("%s hung up part-way through its answer (%s)", service, _reason(e))
+        dropped = True
     emit(filt.flush(), final=True)
     # Neither a reason to finish nor [DONE]: the connection dropped, or the server stopped
-    incomplete = streamed and not ended and finish is None
-    if incomplete:
+    incomplete = dropped or (streamed and not ended and finish is None)
+    if incomplete and not dropped:
         log.warning("%s's answer stopped without a finish signal", service)
     return Answer("".join(parts).strip(), cut_off=finish == "length", incomplete=incomplete,
                   prompt_tokens=usage.get("prompt_tokens") if isinstance(usage, dict) else None)
@@ -365,11 +389,7 @@ def _positive_int(value):
 
 
 def list_models(endpoint):
-    """The IDs of the models the server offers, loaded models first. For Claude Code: its
-    model names, after checking that it's installed and signed in."""
-    if claude_code.is_claude_code(endpoint.server):
-        claude_code.status(endpoint.server)
-        return list(claude_code.MODELS)
+    """The IDs of the models the server offers, loaded models first."""
     data = _request(endpoint.server.rstrip("/") + "/models", endpoint.api_key, timeout=10,
                     service=endpoint.label)
     entries = [m for m in (data.get("data", []) if isinstance(data, dict) else [])
@@ -437,8 +457,6 @@ def detect_context(endpoint, warm_up=True, cancel=None):
     """The context length (in tokens) the server has loaded the model with, or None.
     Asks, in turn: the OpenAI model list, LM Studio, Ollama, and llama.cpp-style /props.
     If nothing answers, a tiny request loads the model and the questions are asked again."""
-    if claude_code.is_claude_code(endpoint.server):
-        return claude_code.CONTEXT
     server, key, model = endpoint.server, endpoint.api_key, endpoint.model
     root = _server_root(server)
 
@@ -446,7 +464,9 @@ def detect_context(endpoint, warm_up=True, cancel=None):
         data = _get_json(server.rstrip("/") + "/models", key)
         for m in (data or {}).get("data", []) if isinstance(data, dict) else []:
             if isinstance(m, dict) and _same_model(m.get("id"), model):
-                for name in ("loaded_context_length", "context_length", "n_ctx", "max_model_len"):
+                # (max_input_tokens: Anthropic's model list, for Claude as a Custom server)
+                for name in ("loaded_context_length", "context_length", "n_ctx", "max_model_len",
+                             "max_input_tokens"):
                     if _positive_int(m.get(name)):
                         return m[name]
         if not endpoint.local:   # LM Studio's, Ollama's and llama.cpp's own lists are local only
@@ -595,13 +615,13 @@ def _send(url, endpoint, payload, on_text, on_thinking, cancel):
     if payload["stream"]:
         resp = _open(url, endpoint.api_key, payload, service=service)
         if cancel is None:
-            return _read_stream(resp, on_text, on_thinking, service=service)
+            return _read_stream(resp, on_text, on_thinking, service=service, local=endpoint.local)
         cancel.attach(resp)
         try:
-            return _read_stream(resp, on_text, on_thinking, cancel, service)
+            return _read_stream(resp, on_text, on_thinking, cancel, service, endpoint.local)
         except Exception:
-            if cancel.cancelled():
-                raise Cancelled() from None
+            if cancel.canceled():
+                raise Canceled() from None
             raise
         finally:
             cancel.detach()
@@ -638,8 +658,6 @@ def chat(endpoint, messages, *, on_text=None, on_thinking=None, temperature=TEMP
     streamed: on_text gets each new piece. on_wait(message) is called before waiting out a
     "too many requests" answer or a busy server; cancel (a CancelToken) stops the request
     part-way."""
-    if claude_code.is_claude_code(endpoint.server):
-        return claude_code.chat(endpoint, messages, on_text=on_text, on_thinking=on_thinking, cancel=cancel)
     model = resolve_model(endpoint)   # (no request to the server if the model is already chosen)
     url = endpoint.server.rstrip("/") + "/chat/completions"
     if cancel is not None:
@@ -657,8 +675,8 @@ def chat(endpoint, messages, *, on_text=None, on_thinking=None, temperature=TEMP
             answer = _send(url, endpoint, payload, on_text, on_thinking, cancel)
             break
         except AIError as e:
-            if cancel is not None and cancel.cancelled():
-                raise Cancelled() from None
+            if cancel is not None and cancel.canceled():
+                raise Canceled() from None
             policy.handle(e)
     if not answer.text:
         raise EmptyAnswer(service=endpoint.label)

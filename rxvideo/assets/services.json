@@ -1,5 +1,5 @@
 {
-  "_about": "Presets for the Service list. The window fills in Server and Model from these. model 'auto' uses the model the server has loaded. local: runs on your PC (no key needed). key_env: environment variable the API key is read from. key_site: where to get a key. context: context length to assume for cloud services (local ones are detected). chunk_chars: fixed request size for services with low per-minute token limits. auto_filter: with 'auto', only use models whose name ends with this (free models). router: the model is a router that picks a model itself (it may not be listed). claude_code: the Server box holds the Claude Code command, not a web address.",
+  "_about": "Presets for the Service list. The window fills in Server and Model from these. model 'auto' uses the model the server has loaded. local: runs on your PC (no key needed). key_env: environment variable the API key is read from. key_site: where to get a key. context: context length to assume for cloud services (local ones are detected). chunk_chars: fixed request size for services with low per-minute token limits. auto_filter: with 'auto', only use models whose name ends with this (free models). router: the model is a router that picks a model itself (it may not be listed).",
   "Strata": {
     "server": "http://127.0.0.1:47831/v1",
     "model": "auto",
@@ -38,17 +38,6 @@
     "key_site": "openrouter.ai",
     "context": 32000,
     "auto_filter": ":free"
-  },
-  "Claude Code": {
-    "server": "claude",
-    "model": "sonnet",
-    "claude_code": true,
-    "context": 200000,
-    "models": [
-      "sonnet",
-      "haiku",
-      "opus"
-    ]
   },
   "Custom": {
     "server": "",

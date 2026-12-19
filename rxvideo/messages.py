@@ -4,7 +4,7 @@ import math
 import sys
 
 from . import compat, errors
-from .config import REQUEST_TIMEOUT
+
 
 INSTALL_CMD = f'"{sys.executable}" -m pip install -U "yt-dlp[default,curl-cffi]" pillow fpdf2'
 ALREADY_OPEN = ("Rx Video Summarizer is already open. Look for its window on the taskbar.\n\n"
@@ -23,21 +23,6 @@ NEW_ENV_STEPS = (
     '    python -m pip install -U "yt-dlp[default,curl-cffi]" pillow fpdf2\n'
     "Then start the program from that environment:\n"
     "    python rx_video_summarizer.py")
-
-CLAUDE_INSTALL_HELP = (
-    "To install it:\n"
-    "1. Open PowerShell (click Start and type PowerShell) and run:\n"
-    "       irm https://claude.ai/install.ps1 | iex\n"
-    "2. Close PowerShell, open a new one and run:  claude\n"
-    "3. Sign in with your Claude account (the Pro/Max subscription option), then type /exit.\n"
-    "4. Restart this program and click Test connection.")
-
-CLAUDE_LOGIN_HELP = (
-    "Claude Code is installed but not signed in to your Claude account.\n\n"
-    "Open PowerShell, run:  claude\n"
-    "and sign in with your Claude account (choose the Pro/Max subscription option, not "
-    "the Console/API option). Then type /exit and click Test connection again.")
-
 
 def _restart_hint():
     if getattr(sys, "frozen", False):
@@ -196,6 +181,16 @@ def _unreachable(e):
     return f"Can't reach {e.service} at {e.base}.\n{hint} ({e.reason})"
 
 
+def _disconnected(e):
+    if e.local:
+        hint = ("A server on this PC usually does that when it runs out of memory or crashes: check "
+                "its window or log, then try again. A smaller model, or a smaller Context, can help.")
+    else:
+        hint = "Try again in a moment. If it keeps happening, check your internet connection."
+    who = e.service[:1].upper() + e.service[1:]   # "The server" for Custom
+    return f"{who} closed the connection before it answered.\n{hint} ({e.reason})"
+
+
 def _usage_limit(e):
     if e.wait is not None:
         return (f"{e.service} says you've reached its usage limit and asks to wait {wait_text(e.wait)} "
@@ -210,36 +205,6 @@ def _context_overflow(e):
     return f"The request didn't fit in the model's context: {e.detail[:200]}"
 
 
-def _claude_not_installed(e):
-    if e.desktop_app:
-        return ("The Claude desktop app is installed, but this program needs the Claude Code "
-                "command-line tool. The desktop app's Code tab can't be used by other programs.\n\n"
-                "The command-line tool is a separate, free install that uses the same Claude "
-                "account and plan.\n\n" + CLAUDE_INSTALL_HELP)
-    return (f"Claude Code isn't installed on this PC (or the command '{e.command or 'claude'}' wasn't "
-            f"found).\n\n{CLAUDE_INSTALL_HELP}")
-
-
-def _claude_not_signed_in(e):
-    if e.bundled:
-        return ("The only Claude Code found is the copy inside the Claude desktop app, and it "
-                "isn't signed in for use by other programs.\n\nInstall the Claude Code "
-                "command-line tool (free, same Claude account and plan):\n\n" + CLAUDE_INSTALL_HELP)
-    return CLAUDE_LOGIN_HELP + (f"\n\n(Claude Code said: {e.detail[:300]})" if e.detail else "")
-
-
-def _claude_wont_start(e):
-    return (f"Claude Code couldn't be started:\n{e.exe}\n\n{e.detail}\n\n"
-            + ("Reinstalling it usually fixes this.\n\n" if e.reinstall else "") + CLAUDE_INSTALL_HELP)
-
-
-def _claude_stopped(e):
-    if e.exit_code:
-        return (f"Claude Code stopped unexpectedly (exit code {e.exit_code}), or took longer than "
-                f"{e.timeout or REQUEST_TIMEOUT} seconds.")
-    return "Claude Code stopped without an answer."
-
-
 _DESCRIBE = [   # most specific first
     (errors.SetupProblem, _setup),
     (errors.PlaylistLink, lambda e: "That link is a playlist or channel. Paste a link to a single video."),
@@ -250,35 +215,9 @@ _DESCRIBE = [   # most specific first
     (errors.RumbleBlocked, _rumble_blocked),
     (errors.SiteError, lambda e: (f"{e.site} error: {e.detail}\n\nIf this keeps happening, update "
                                   f"yt-dlp:\n    {INSTALL_CMD}")),
-    # Claude Code (before AIError: they are AIErrors too)
-    (errors.ClaudeNotInstalled, _claude_not_installed),
-    (errors.ClaudeNotSignedIn, _claude_not_signed_in),
-    (errors.ClaudeTooOld, lambda e: ("This version of Claude Code is too old for this program. It needs "
-                                     "the options that keep your own CLAUDE.md, hooks and plugins out of "
-                                     "the summaries (--safe-mode, in Claude Code "
-                                     f"{compat.CLAUDE_SAFE_MODE_VERSION} or newer).\n\n"
-                                     "Open PowerShell and run:  claude update\nThen try again."
-                                     + (f"\n\nClaude Code said: {e.detail[:300]}" if e.detail else ""))),
-    (errors.ClaudeBadModelName, lambda e: (f"'{e.model}' isn't a Claude model name.\n\nPick one from the "
-                                           "Model list (sonnet, haiku or opus), or type a full Claude model "
-                                           "ID. Model names have only letters, digits and . - _ : [ ]")),
-    (errors.ClaudeNotResponding, lambda e: (f"Claude Code didn't respond within {e.timeout} seconds. Try "
-                                            "again; if it keeps happening, run  claude  in PowerShell to see "
-                                            "what's wrong.")),
-    (errors.ClaudeWontStart, _claude_wont_start),
-    (errors.ClaudeNotClaude, lambda e: (f"The program found at\n{e.exe}\ndidn't answer like Claude Code:\n\n"
-                                        f"{e.detail}\n\nRun  claude update  in PowerShell, or reinstall it.\n\n"
-                                        + CLAUDE_INSTALL_HELP)),
-    (errors.ClaudeUsageLimit, lambda e: ("You've reached your Claude plan's usage limit for now.\n\n"
-                                         f"Claude Code said: {e.detail[:400]}\n\n"
-                                         "Wait until it resets, or pick another service for now.")),
-    (errors.ClaudeModelUnavailable, lambda e: ("That model isn't available with your Claude plan.\n\n"
-                                               "Pick another one in the Model box (for example sonnet).\n\n"
-                                               f"Claude Code said: {e.detail[:400]}")),
-    (errors.ClaudeStopped, _claude_stopped),
-    (errors.ClaudeFailed, lambda e: f"Claude Code reported a problem:\n\n{e.detail[:1500]}"),
     # the AI
     (errors.Unreachable, _unreachable),
+    (errors.Disconnected, _disconnected),
     (errors.TooSlow, lambda e: (f"{e.service} took too long to answer. Try a shorter style or a lower "
                                 "reasoning setting.")),
     (errors.Blocked, lambda e: (f"{e.service}'s network protection (Cloudflare) turned the request away. "
@@ -311,7 +250,6 @@ _DESCRIBE = [   # most specific first
     (errors.ServerError, lambda e: (f"{e.service} returned HTTP {e.status}: {e.detail}" if e.status else
                                     f"{e.service} reported an error: {e.detail}")),
     # anything more general last
-    (errors.ClaudeCodeError, lambda e: f"Claude Code reported a problem:\n\n{e.detail[:1500]}"),
     (errors.AIError, lambda e: f"{e.service} reported a problem: {e.detail}"),
 ]
 

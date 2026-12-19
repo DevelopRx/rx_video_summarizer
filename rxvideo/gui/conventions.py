@@ -1,6 +1,6 @@
-"""Behaviour that differs by operating system, in one place: shortcut keys and how menus
+"""Behavior that differs by operating system, in one place: shortcut keys and how menus
 show them, where Settings and Quit go, the order of dialog buttons, right-click, the mouse
-wheel, whether the system is set to dark mode, and the window's title bar colour.
+wheel, whether the system is set to dark mode, and the window's title bar color.
 The rest of the window never checks the operating system itself.
 
 (Named conventions.py, not platform.py, so it doesn't hide Python's own platform module.)
@@ -30,13 +30,42 @@ def accel(key, shift=False):
     return f"{MOD_LABEL}+{'Shift+' if shift else ''}{shown}"
 
 
+TEXT_CLASSES = ("Text", "Entry", "TEntry")   # the boxes you type in
+
+
 def bind_shortcut(widget, key, callback, shift=False):
-    """MOD+key (Ctrl on Windows and Linux, Cmd on macOS) anywhere in the app, in both letter
-    cases (Tk tells them apart: with Caps Lock on, Ctrl+S arrives as Control-S)."""
+    """MOD+key (Ctrl on Windows and Linux, Cmd on macOS) in widget's window, in both letter
+    cases (Tk tells them apart: with Caps Lock on, Ctrl+S arrives as Control-S).
+
+    0.73: a shortcut pressed in another window (the Style editor, the Library, a message) is
+    left to that window, so Ctrl+S there never exports a note. And where a text box already
+    does something with the same keys (Tk's Ctrl+K deletes to the end of the line), the box no
+    longer does: Ctrl+K opens the Library and leaves the text as it is."""
     prefix = f"{MOD}-Shift-" if shift else f"{MOD}-"
     keys = {key.lower(), key.upper()} if len(key) == 1 else {key}
+    window = str(widget.winfo_toplevel())
+
+    def run(event):
+        try:
+            if str(event.widget.winfo_toplevel()) != window:
+                return None
+        except Exception:   # a widget being destroyed, or one Tk names only by its path
+            return None
+        callback()
+        return "break"
+
     for k in keys:
-        widget.bind_all(f"<{prefix}{k}>", lambda _e: (callback(), "break")[1])
+        widget.bind_all(f"<{prefix}{k}>", run)
+        for cls in TEXT_CLASSES:
+            own = f"<{prefix}Key-{k}>"
+            if widget.bind_class(cls, own):
+                widget.unbind_class(cls, own)
+
+
+def bind_window_shortcut(window, key, callback):
+    """MOD+key in one window only (the Style editor's Ctrl+S: Save), in both letter cases."""
+    for k in ({key.lower(), key.upper()} if len(key) == 1 else {key}):
+        window.bind(f"<{MOD}-{k}>", lambda _e: (callback(), "break")[1])
 
 
 def bind_context_menu(widget, callback):
@@ -104,8 +133,8 @@ def open_file(path):
 # ----- light and dark -----
 def system_is_dark():
     """True if the system is set to dark mode, False if light (or if it can't be told).
-    Windows: the "app mode" in Settings > Personalization > Colours. macOS: Appearance.
-    Linux: GNOME's colour scheme or a dark GTK theme, or KDE's colour scheme."""
+    Windows: the "app mode" in Settings > Personalization > Colors. macOS: Appearance.
+    Linux: GNOME's color scheme or a dark GTK theme, or KDE's color scheme."""
     try:
         if IS_WIN:
             return _windows_dark()

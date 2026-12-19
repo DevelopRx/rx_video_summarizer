@@ -10,6 +10,9 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 if not exist "rx_video_summarizer.py" goto missing
 if not exist "rxvideo\__init__.py" goto missing
+rem The program can't be replaced while it runs (from dist, or a copy unzipped elsewhere)
+tasklist /FI "IMAGENAME eq Rx Video Summarizer.exe" 2>nul | find /I "Rx Video Summarizer.exe" >nul
+if not errorlevel 1 goto running
 
 rem The newest Python 3 installed (py picks it), or "python"; it must be 3.11 or newer.
 set "PY=python"
@@ -47,8 +50,10 @@ if exist "_images" xcopy /e /i /y /q "_images" "%APPDIR%\_images" >nul
 echo Packing the portable zip...
 set "ZIP=dist\Rx Video Summarizer %VER% portable.zip"
 if exist "%ZIP%" del "%ZIP%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path '%APPDIR%' -DestinationPath '%ZIP%'"
-if errorlevel 1 goto failed
+rem Windows Defender (or another virus scanner) checks a new .exe first and holds it open while
+rem it does ("being used by another process"), so the zip is tried again for up to half a minute.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; for ($try = 1; $try -le 10; $try++) { try { if (Test-Path -LiteralPath '%ZIP%') { Remove-Item -LiteralPath '%ZIP%' }; Compress-Archive -Path '%APPDIR%' -DestinationPath '%ZIP%'; exit 0 } catch { if ($try -eq 10) { Write-Host $_.Exception.Message; exit 1 }; Write-Host 'The .exe is still being checked (by a virus scanner?). Trying again in 3 seconds...'; Start-Sleep -Seconds 3 } }"
+if errorlevel 1 goto zip_failed
 
 rmdir /s /q build >nul 2>nul
 del "Rx Video Summarizer.spec" >nul 2>nul
@@ -69,6 +74,18 @@ goto end
 :old_python
 echo Python 3.11 or newer is needed (current yt-dlp doesn't install on older versions).
 echo Install it from https://www.python.org/downloads/ and run this file again.
+goto end
+
+:running
+echo Rx Video Summarizer is open. Close it, then run this again: the program in dist can't be
+echo replaced while it runs.
+goto end
+
+:zip_failed
+echo.
+echo The program was built in %~dp0%APPDIR%
+echo but the zip couldn't be made: a virus scanner or another program is still using the .exe.
+echo Wait a minute and run this again, or zip that folder yourself.
 goto end
 
 :failed

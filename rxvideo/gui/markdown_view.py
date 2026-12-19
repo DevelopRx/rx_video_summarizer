@@ -34,7 +34,7 @@ class MarkdownWriter:
         self.reset(None)
 
     def reset(self, label):
-        """Remove what was written since begin(); optionally show a grey note first."""
+        """Remove what was written since begin(); optionally show a gray note first."""
         box = self.box
         box.delete("live", "end-1c")
         self.buf = ""
@@ -140,6 +140,8 @@ def markdown_from_box(box, video_url, image_md=""):
     fences = CodeFences()
     for segs in lines:
         tags = set().union(*(t for _, t in segs)) if segs else set()
+        if "shownotes" in tags:   # written from the video by the window, if Show notes is checked
+            continue
         if any(text is None for text, _ in segs) or "thumb_placeholder" in tags:
             if image_md:
                 out += [(image_md, False), ("", False)]

@@ -10,6 +10,12 @@ text from outside must be written so it shows as text instead of running. Two ru
 - An image, ![alt](address), would be loaded from its address when the note is opened (a web
   address learns that the note was read). Outside code it is written \\![alt](address), a link
   to the picture; inside code, the invisible character goes between "!" and "[".
+- A link only opens a web page (http or https). A link to anything else, [text](file:...),
+  [text](\\\\server\\share), [text](javascript:...), is written [text\\](...): the app shows it
+  as text, and a click can't open a file, another computer or a script. The same goes for a
+  reference, [name]: file:..., and the PDF follows the same rule (LINK_SCHEMES). (0.73: it's
+  the "](" that is escaped, where the address starts, so link text holding [brackets] or
+  `code`, nested however deep, can't get round it.)
 
 The second rule means safety doesn't depend on finding code exactly the way a Markdown app
 does. If this module takes something for code that an app doesn't, the tag is still harmless;
@@ -31,6 +37,16 @@ _TAG_START = re.compile(r"<(?!https?://[^\s<>]+>)(?=[A-Za-z/!?])")
 # backslashes before it are counted: after an even number (\\ is a backslash shown as text)
 # the "!" still starts an image.
 _IMAGE_START = re.compile(r"(\\*)!\[")
+
+# Links open only web pages; an empty address ([12:34]() with no video link) goes nowhere
+LINK_SCHEMES = ("https://", "http://")
+# Where a link's address starts, [text](address) or [text](<address>), with the backslashes
+# before the "]" (as above). Decided here rather than from the link text, which may hold
+# [brackets] and `code`, nested any depth (0.73)
+_LINK_ADDRESS = re.compile(r"(\\*)\]\(")
+_ADDRESS = re.compile(r"[ \t]*<?[ \t]*([^\s)>]*)")
+# A link reference, [name]: address, at the start of a line
+_LINK_REFERENCE = re.compile(r"^( {0,3})\[((?:\\.|[^\[\]\\\n])+)\]:[ \t]*<?([^\s>]*)", re.M)
 
 # A code fence: up to 3 spaces, then ``` or ~~~ (or longer), then an optional info string
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -126,15 +142,52 @@ def _unload_image(m):
     return slashes + ("" if len(slashes) % 2 else "\\") + "!["
 
 
-def _escape_outside_code(text):
+def _unlink(text, then=""):
+    """[text](file:...) -> [text\\](file:...): shown as text, since an escaped "]" never ends
+    link text. A web link is left as it is, and so is an empty one, [12:34](), and a "]"
+    that is already escaped. A line that ends in "](" is escaped too: Markdown lets the
+    address start on the next line. then: what follows text on its line, if it's written
+    apart (the show notes write each web address as <https://...> themselves), so a "](" at
+    the very end of text is judged by the address that comes next; then itself is not changed."""
+    full = text + then
+    out, pos = [], 0
+    for m in _LINK_ADDRESS.finditer(full):
+        slashes = m.group(1)
+        if m.start() + len(slashes) >= len(text):
+            break
+        if len(slashes) % 2:
+            continue
+        found = _ADDRESS.match(full, m.end())
+        address = found.group(1)
+        if address.lower().startswith(LINK_SCHEMES) or (not address and full[found.end():found.end() + 1] == ")"):
+            continue
+        bracket = m.start() + len(slashes)
+        out.append(text[pos:bracket] + "\\")
+        pos = bracket
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _unlink_reference(m):
+    """[name]: file:... -> \\[name\\]: file:...: shown as text. Only a web address is kept, not
+    an empty one (0.73): Markdown lets the address of a reference start on the next line."""
+    if m.group(3).lower().startswith(LINK_SCHEMES):
+        return m.group(0)
+    return f"{m.group(1)}\\[{m.group(2)}\\]:" + m.group(0)[m.end(2) + 2 - m.start():]
+
+
+def _escape_outside_code(text, then=""):
     text = _TAG_START.sub("&lt;", text)
-    return _IMAGE_START.sub(_unload_image, text)
+    text = _IMAGE_START.sub(_unload_image, text)
+    text = _unlink(text, then)
+    return _LINK_REFERENCE.sub(_unlink_reference, text)
 
 
-def escape_plain(text):
+def escape_plain(text, then=""):
     """Text from outside that is never Markdown (a caption, a title, a chapter name, a
-    question): every tag is shown as text, and an image becomes a link."""
-    return _escape_outside_code(text or "")
+    question): every tag is shown as text, and an image becomes a link. then: what follows
+    the text on its line, written already (a <https://...> link), for the link rule only."""
+    return _escape_outside_code(text or "", then)
 
 
 def escape_html(text):

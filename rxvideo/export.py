@@ -1,6 +1,7 @@
 """Markdown notes: file names, folders, note properties and the 'done' sound."""
 
 import datetime
+import html
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from urllib.parse import quote
 from .captions import TS_RE, fmt_ts, parse_ts, time_link
 from .config import asset_path, default_output_dir
 from .links import site_name, url_at
+from .shownotes import format_views
 # Text from outside (captions, the AI's answers, titles) in a note: how HTML and images in it
 # are made harmless is explained in mdtext.py. (Imported here for the window and the tests.)
 from .mdtext import CodeFences, escape_html, escape_html_md, escape_plain  # noqa: F401
@@ -43,6 +45,19 @@ EXPORT_THUMB_ZOOM = "33%"   # exported notes show the thumbnail at this size (Ty
 IMAGES_DIR = "_images"      # the note's thumbnail, next to the note
 
 
+
+
+def thumbnail_markdown(title, image, url, zoom=None):
+    """The note's thumbnail line, linked to the video: [![title](image)](url), or with zoom
+    (e.g. "33%") an <img> that Typora shows at that size. "" without an image. The title
+    comes from the video's page, so a tag in it is shown as text, never run."""
+    if not image:
+        return ""
+    alt = re.sub(r"[\[\]]", "", title or "")
+    if zoom:
+        esc = lambda v: html.escape(str(v), quote=True)
+        return f'<a href="{esc(url)}"><img src="{esc(image)}" alt="{esc(alt)}" style="zoom:{zoom};" /></a>'
+    return f"[![{escape_plain(alt)}]({image})]({url})"
 
 
 def _image_ext(data):
@@ -110,10 +125,55 @@ def note_path(video, base_dir, file_name=None):
     return folder / f"{name}.md"
 
 
-def front_matter(video, style=None):
-    """Note properties (YAML front matter) for Obsidian and similar notes apps."""
-    q = lambda v: json.dumps(str(v), ensure_ascii=False)  # a JSON string is valid YAML
+def same_file(a, b):
+    """True if the two paths name one file (case and slashes don't matter on Windows)."""
+    same = lambda p: os.path.normcase(os.path.abspath(p))
+    return same(a) == same(b)
+
+
+def numbered_note(path):
+    """A free name beside path for a second note of the same video and style (0.72):
+    'Solar - keypts.md' -> 'Solar (2) - keypts.md', keeping the style ending last so the
+    note's style is still read from its name. If none is free, path (Export then asks before
+    replacing it)."""
+    m = re.fullmatch(r"(.*?)( - [\w.-]+)?", path.stem)
+    for n in range(2, 1000):
+        candidate = path.with_name(f"{m.group(1)} ({n}){m.group(2) or ''}.md")
+        if not candidate.exists():
+            return candidate
+    return path
+
+
+def video_meta(video):
+    """The line under the title: 'Published March 15, 2026  ·  12,345 views  ·  Channel'."""
+    if not video:
+        return ""
+    return "  ·  ".join(x for x in (f"Published {video.date}" if video.date else "",
+                                    format_views(getattr(video, "views", 0)), video.channel) if x)
+
+
+def summary_date(created):
+    """'2026-12-18' -> 'Summarized December 18, 2026' ('' if the date isn't known)."""
+    try:
+        day = datetime.date.fromisoformat(created or "")
+    except (TypeError, ValueError):
+        return ""
+    return f"Summarized {day:%B} {day.day}, {day.year}"
+
+
+def _yaml_value(v):
+    return json.dumps(str(v), ensure_ascii=False)   # a JSON string is valid YAML
+
+
+def front_matter(video, style=None, summarized=None, transcript=None):
+    """Note properties (YAML front matter) for Obsidian and similar notes apps; every note has
+    them (0.70), and a rebuild of the library reads them. summarized: the day the summary was
+    written ('2026-12-18'); created is the day the note is made; transcript: the name of the
+    video's transcript file, without .md."""
+    q = _yaml_value
     lines = ["---", f"title: {q(video.title or 'Untitled video')}"]
+    if video.key:
+        lines.append(f"id: {q(video.key)}")
     if video.channel:
         lines.append(f"channel: {q(video.channel)}")
     if video.url:
@@ -122,21 +182,112 @@ def front_matter(video, style=None):
         lines.append(f"published: {video.date_iso}")
     if video.duration:
         lines.append(f"duration: {q(fmt_ts(video.duration))}")
+    if getattr(video, "views", 0):
+        lines.append(f"views: {int(video.views)}")
     if video.language and not video.is_english:
         lines.append(f"language: {q(video.language)}")
     if style:
         lines.append(f"style: {q(style)}")
+    if summary_date(summarized):
+        lines.append(f"summarized: {summarized}")
+    if transcript:
+        lines.append(f"transcript: {q(f'[[{transcript}]]')}")
     site = video.site or site_name(video.url)
-    lines += [f"created: {datetime.date.today().isoformat()}", "tags:", f"  - {site.lower()}", "---", ""]
+    lines += [f"site: {q(site)}", f"created: {datetime.date.today().isoformat()}", "tags:",
+              f"  - {site.lower()}", "---", ""]
     return "\n".join(lines) + "\n"
 
 
-def export_note(video, base_dir, file_name, make_markdown):
+# ----- the transcript file: one per video, next to its notes (0.70) -----
+TRANSCRIPT_SUFFIX = " - transcript"
+
+
+def transcript_name(md_path):
+    """The transcript file's name (without .md) for a note: '<folder name> - transcript'."""
+    return md_path.parent.name + TRANSCRIPT_SUFFIX
+
+
+def transcript_link(md_path):
+    """The line at the end of a note that links to its transcript file."""
+    name = transcript_name(md_path)
+    return f"Transcript: [{escape_plain(name)}]({quote(name + '.md')})"
+
+
+def _timed_lines(video, paras):
+    """Timestamped paragraphs as Markdown, the chapters as ### headings (as the note's
+    Transcript section was written up to 0.61)."""
+    lines, chapters = [], list(video.chapters)
+    for t, text in paras:
+        while chapters and chapters[0][0] <= t + 1:
+            _start, title = chapters.pop(0)
+            lines += [f"### {escape_plain(title)}", ""]
+        stamp = f"{time_link(fmt_ts(t), url_at(video.url, t))}  " if video.url else f"[{fmt_ts(t)}]  "
+        lines += [f"{stamp}{escape_plain(text)}", ""]
+    return lines
+
+
+def transcript_markdown(video):
+    """The video's transcript file: properties, the description, the chapters, the transcript
+    and, for a translated video, the English translation first. It holds everything a rebuild
+    of the library needs about the video besides the summaries, so a rebuild never depends on
+    what was checked when a note was exported."""
+    from .shownotes import description_lines, markdown as description_markdown
+    q = _yaml_value
+    site = video.site or site_name(video.url)
+    props = [("id", q(video.key)), ("title", q(video.title or "Untitled video")),
+             ("channel", q(video.channel) if video.channel else None), ("url", q(video.url) if video.url else None),
+             ("site", q(site)), ("published", video.date_iso or None),
+             ("duration", q(fmt_ts(video.duration)) if video.duration else None),
+             ("views", int(video.views) if getattr(video, "views", 0) else None),
+             ("language", q(video.language) if video.language else None),
+             ("captions", q(video.source) if video.source else None),
+             ("translated_by", q(video.translated_by) if video.translated and video.translated_by else None)]
+    lines = ["---", *(f"{k}: {v}" for k, v in props if v is not None), "tags:", "  - transcript", "---", "",
+             f"# {escape_plain(video.title or 'Untitled video')}", ""]
+    meta = video_meta(video)
+    if meta:
+        lines += [escape_plain(meta), ""]
+    if video.url:
+        lines += [f"<{video.url}>", ""]
+    if description_lines(video.description):
+        lines += [description_markdown(video.description).replace("## Show Notes", "## Description", 1).rstrip(), ""]
+    if video.chapters:
+        lines += ["## Chapters", ""] + [
+            f"- {time_link(fmt_ts(t), url_at(video.url, t)) if video.url else f'[{fmt_ts(t)}]'} {escape_plain(title)}"
+            for t, title in video.chapters] + [""]
+    if video.paras_en:
+        lines += [f"## Transcript (English, translated by {video.translated_by or 'YouTube'})", ""]
+        lines += _timed_lines(video, video.paras_en)
+        lines += [f"## Original transcript ({video.language or 'original language'})", ""]
+    else:
+        lines += ["## Transcript", ""]
+    lines += _timed_lines(video, video.paras or (((0, video.text),) if video.text else ()))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_transcript(video, md_path):
+    """Write the video's transcript file next to the note (only if it changed). Returns its
+    path, or None for a video without a transcript (one brought in from an old note)."""
+    if not video.text:
+        return None
+    path = md_path.parent / (transcript_name(md_path) + ".md")
+    text = transcript_markdown(video)
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return path
+    except OSError:
+        pass
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def export_note(video, base_dir, file_name, make_markdown, md_path=None):
     """Write the note and its images. Layout:
         <output folder>/<video name>/<video name> - keypts.md   (or - short / - detailed ...)
         <output folder>/<video name>/_images/<video name>.jpg
-    make_markdown(image_ref) produces the note's text. Returns the path of the .md file."""
-    md_path = note_path(video, base_dir, file_name)
+    make_markdown(image_ref) produces the note's text. md_path: where the note goes, if already
+    decided (the video's notes are kept somewhere); else from the names. Returns the .md path."""
+    md_path = Path(md_path) if md_path else note_path(video, base_dir, file_name)
     md_path.parent.mkdir(parents=True, exist_ok=True)
     image_ref = None
     data = video.thumb_bytes

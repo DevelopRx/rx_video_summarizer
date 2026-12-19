@@ -1,4 +1,5 @@
 """Summaries, translations and answers to questions, sized to fit the model's context."""
+import datetime
 import logging
 import math
 import re
@@ -22,8 +23,9 @@ from .config import (
     TEMPERATURE,
     TRANSLATE_CHUNK_CHARS,
 )
-from .errors import Cancelled, ContextOverflow, ContextTooSmall
+from .errors import Canceled, ContextOverflow, ContextTooSmall
 from .export import safe_name, shorten_title
+from . import shownotes
 from .stylebook import style_spec
 
 log = logging.getLogger(__name__)
@@ -45,7 +47,8 @@ SYSTEM_PROMPT = (
 QA_SYSTEM_PROMPT = (
     "You answer questions about an online video using its transcript. Lines start "
     "with timestamps like [12:34]. Answer only from the transcript; if it doesn't "
-    "cover the question, say so. Be concise. When you refer to a specific part of "
+    "cover the question, say so. When asked where to find something the video mentions, "
+    "you may give a link from the video's description, exactly as written. Be concise. When you refer to a specific part of "
     "the video, include its timestamp in square brackets, e.g. [12:34]. Use simple "
     "Markdown.")
 
@@ -72,7 +75,7 @@ def suggest_short_name(video, summary, endpoint, language=LANGUAGE, cancel=None)
     )
     try:
         name = clean_ai_name(chat(endpoint, [{"role": "user", "content": prompt}], cancel=cancel).text)
-    except Cancelled:
+    except Canceled:
         raise
     except Exception:
         log.info("The AI couldn't suggest a note name; using the title", exc_info=True)
@@ -166,7 +169,7 @@ def shorten_to(text, limit):
 
 
 def merge_groups(notes, budget):
-    """Neighbouring notes in groups of at least two whose text fits in budget; when two
+    """Neighboring notes in groups of at least two whose text fits in budget; when two
     don't fit, each is shortened to its share. Every round of merging therefore at
     least halves the number of notes, so it always finishes.
     Returns (groups, whether any note was shortened)."""
@@ -212,7 +215,7 @@ def _letter(i):
 class Summarizer:
     """Summarizes one video in one style. A transcript that fits in one request is summarized
     directly. A longer one is read in parts: notes on each part (read_part), then the notes
-    are combined into one summary (combine), merging neighbouring notes first while they're
+    are combined into one summary (combine), merging neighboring notes first while they're
     too long for one request. When the server says a request didn't fit, only that request
     is made smaller and sent again; notes already written are kept."""
 
@@ -225,6 +228,8 @@ class Summarizer:
         budget = chunk_chars_for(context_tokens)
         self.sizes = _Sizes(min(chunk_chars or budget, budget), budget, endpoint.label)
         self.header = f"Video title: {video.title}\n" + (f"Channel: {video.channel}\n" if video.channel else "")
+        # the description's own words, without its ads and links: names and context (shownotes.py)
+        self.header += shownotes.prompt_text(shownotes.for_video(video))
         self.task = f"{spec.prompt} Write the summary in {LANGUAGE}."
         if video.chapters:   # the creator's own chapters, with their start times
             listing = "\n".join(f"- [{fmt_ts(start)}] {title}" for start, title in video.chapters)
@@ -336,7 +341,7 @@ class Summarizer:
         return summary
 
     def _merge_round(self, notes):
-        """Merge neighbouring notes once. Returns (the notes now, whether the round finished):
+        """Merge neighboring notes once. Returns (the notes now, whether the round finished):
         if a merge doesn't fit, the notes merged so far are kept with the rest as they were."""
         groups, shortened = merge_groups(notes, self.sizes.budget)
         merged, done = [], 0
@@ -373,7 +378,8 @@ def summarize(video, style, endpoint, *, progress=None, stream=None, temperature
                          temperature=temperature, context_tokens=context_tokens,
                          chunk_chars=chunk_chars, cancel=cancel).run()
     summary = drop_title_heading(summary, video.title)
-    return summary.with_text(tidy_timestamps(summary.text))
+    return summary.replace(text=tidy_timestamps(summary.text),
+                           created=datetime.date.today().isoformat())
 
 
 def translate_transcript(paras, language, endpoint, *, progress=print, on_part=None,
@@ -432,7 +438,7 @@ video say said says talk talks talked mention mentions mentioned tell explain ex
 
 def select_context(paragraphs, question, budget_chars):
     """The transcript, or if it doesn't fit, the paragraphs most related to the question
-    (with their neighbours), in video order. Returns (text, is_partial)."""
+    (with their neighbors), in video order. Returns (text, is_partial)."""
     full = timestamped(paragraphs)
     if len(full) <= budget_chars:
         return full, False
@@ -471,11 +477,16 @@ def ask_question(video, question, history, endpoint, *, summary="", on_text=None
     earlier = list(history)[-6:]
     budget = chunk_chars_for(context_tokens)
     summary = str(summary or "")[:2500]
+    notes = shownotes.for_video(video)
+    about = shownotes.prompt_text(notes, 600, task="answer")
+    if notes.links:   # so "where can I find the paper?" can be answered with the creator's own link
+        about += "Links in the video's description:\n" + shownotes.links_text(notes) + "\n"
     for attempt in range(5):
         used = (sum(len(q) + min(len(a.text), 1500) for q, a in earlier) + len(summary)
-                + len(question) + 600)
+                + len(about) + len(question) + 600)
         transcript, partial = select_context(paragraphs, question, max(MIN_CHUNK_CHARS, budget - used))
         intro = f"Video title: {video.title}\n" + (f"Channel: {video.channel}\n" if video.channel else "")
+        intro += about
         if summary:
             intro += f"\nSummary of the video:\n{summary}\n"
         intro += ("\nTranscript (only the parts most related to the question; [...] marks "

@@ -66,6 +66,11 @@ BUILTIN_STYLES = dict(STYLES)
 BUILTIN_SUFFIX = dict(STYLE_SUFFIX)
 
 
+# Endings no style may have: "<name> - transcript.md" is the video's transcript file
+# (export.TRANSCRIPT_SUFFIX), and a note with that name would be written over by it (0.73)
+RESERVED_SUFFIXES = frozenset({"transcript"})
+
+
 def apply_custom_styles(custom):
     """Add your own styles (saved in the settings file) to the built-in ones.
     custom is a list of {"name", "prompt", "suffix"}."""
@@ -80,13 +85,23 @@ def apply_custom_styles(custom):
         if not name or not prompt or name in BUILTIN_STYLES:
             continue
         STYLES[name] = prompt
-        STYLE_SUFFIX[name] = suffix_for(st.get("suffix") or name)
+        STYLE_SUFFIX[name] = free_suffix(suffix_for(st.get("suffix") or name), STYLE_SUFFIX.values())
 
 
 def suffix_for(text):
     """A short, file-name-safe ending for a style, e.g. 'Action items' -> 'action-items'."""
     slug = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:20].strip("-")
     return slug or "custom"
+
+
+def free_suffix(ending, taken=()):
+    """ending, or 'ending-2', 'ending-3' ... if another style has it or it's reserved: each
+    style needs a file ending of its own, and never the transcript file's."""
+    taken = set(taken) | RESERVED_SUFFIXES
+    base, n = ending, 2
+    while ending in taken:
+        ending, n = f"{base}-{n}", n + 1
+    return ending
 
 
 class StyleSpec(NamedTuple):

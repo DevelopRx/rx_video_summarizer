@@ -1,5 +1,5 @@
 """Everything that depends on how other programs behave in the versions installed here: yt-dlp
-and its JavaScript and curl_cffi helpers, Python, Claude Code's command-line options, the way
+and its JavaScript and curl_cffi helpers, Python, the way
 LM Studio and Ollama list their loaded models, and the parts of other libraries' internals this
 program relies on. When one of them changes, this is the module to look at, and `doctor()`
 (python rx_video_summarizer.py --doctor) checks each of them against what's installed."""
@@ -46,27 +46,10 @@ LM_STUDIO_MODEL_LISTS = ("/api/v0/models", "/api/v1/models")
 OLLAMA_RUNNING_MODELS = "/api/ps"
 LLAMA_CPP_PROPS = "/props"
 
-# Claude Code's command-line options, as used for each request
-CLAUDE_CODE_ARGS = ("-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                    "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-                    "--no-session-persistence")
-# Leaves out your own CLAUDE.md, hooks, plugins and skills. Always used: a Claude Code too old
-# to have it is reported as too old, never run without it (your hooks could run commands).
-CLAUDE_SAFE_MODE_ARG = "--safe-mode"
-CLAUDE_SAFE_MODE_ENV = "CLAUDE_CODE_SAFE_MODE"   # the same, as an environment variable
-CLAUDE_SAFE_MODE_VERSION = "2.1.169"             # the first Claude Code with safe mode
-# Environment variables that make Claude Code use an API key, another server or a cloud
-# provider (Amazon Bedrock, Google Vertex AI, Microsoft Foundry) instead of your Claude plan.
-# They are left out of Claude Code's environment; your own environment isn't changed.
-CLAUDE_BILLING_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                      "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
-# Model names passed to Claude Code: "sonnet", "opus[1m]", "claude-sonnet-4-5" and the like.
-# Nothing else, so a name can't be read as an option, or as a command by Windows (claude.cmd).
-CLAUDE_MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,99}"
 
 
 def plain(text):
-    """yt-dlp's message without its terminal colour codes and 'ERROR:' prefix."""
+    """yt-dlp's message without its terminal color codes and 'ERROR:' prefix."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", str(text))
     return re.sub(r"^\s*ERROR:\s*", "", text).strip()
 
@@ -205,7 +188,7 @@ def _check_http_socket_hook():
 def doctor():
     """Check every outside tool and internal the program relies on. Returns a list of
     (status, what, details) with status "OK", "WARN" or "FAIL"."""
-    from . import claude_code, messages  # (they import this module)
+    from . import messages  # (it imports this module)
     results = []
 
     def add(status, what, details=""):
@@ -230,6 +213,23 @@ def doctor():
             "you can write to, such as your Documents folder.")
     else:
         add("OK", f"Data folder: {DATA_FOLDER}")
+    from . import library
+    ok, details = library.check()
+    if not ok:
+        add("FAIL", "Library (app_data/library.db)", details + "\nUse File > Rebuild Library from Folder, "
+            "or close the program and move library.db aside to start a new one.")
+    elif not library.has_fts():
+        add("WARN", "Library: plain search", details + "\nThis Python's SQLite has no full-text index (FTS5): "
+            "search works, but more slowly and without ranking.")
+    else:
+        add("OK", f"Library: {details}")
+    synced = next((name for name in ("OneDrive", "Dropbox", "Google Drive", "iCloud")
+                   if name.lower() in str(DATA_FOLDER).lower()), None)
+    if synced:
+        add("WARN", f"The data folder is in {synced}",
+            f"{synced} can damage the library (library.db) while the program has it open. Move the "
+            "program's folder out of it if you can. Your notes folder can stay where it is; if the "
+            "library is ever damaged, File > Rebuild Library from Folder makes it again.")
     py = ".".join(map(str, sys.version_info[:3]))
     if tuple(sys.version_info[:2]) >= MIN_PYTHON:
         add("OK", f"Python {py}")
@@ -239,7 +239,7 @@ def doctor():
     if importlib.util.find_spec("tkinter") is not None:
         add("OK", "Tkinter (the window)")
     else:
-        add("FAIL", "Tkinter (the window)", "Run the Python installer again, choose Modify, and tick "
+        add("FAIL", "Tkinter (the window)", "Run the Python installer again, choose Modify, and check "
             "'tcl/tk and IDLE' (Linux: sudo apt install python3-tk).")
     problem = setup_problem()
     if problem:
@@ -286,15 +286,6 @@ def doctor():
     else:
         add("WARN", "Stop can cut a running answer", "Python's http.client changed the part the program "
             "reaches into (resp.fp.raw._sock). Stop still works, but a server may finish its answer unseen.")
-    exe = claude_code.find_claude()
-    if not exe:
-        add("OK", "Claude Code: not installed (only needed for the Claude Code service)")
-    else:
-        try:
-            status = claude_code.status()
-            add("OK", f"Claude Code {status['version'].split(' ')[0]} ({status['auth_method']})")
-        except Exception as e:
-            add("WARN", f"Claude Code at {exe}", str(e))
     return results
 
 

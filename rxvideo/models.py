@@ -19,6 +19,7 @@ class Answer:
     incomplete: bool = False       # the stream ended without the server saying it was finished
     prompt_tokens: int | None = None   # how many tokens of the request the server read
     notes_cut: bool = False        # long videos: some notes were cut short, so details may be missing
+    created: str = ""              # summaries: the day it was written, '2026-12-18' ('' if not known)
 
     def __str__(self):
         return self.text
@@ -55,6 +56,7 @@ class Video:
     date: str = ""                # 'March 15, 2026'
     date_iso: str = ""            # '2026-03-15'
     duration: int = 0             # seconds
+    views: int = 0                # the view count when it was downloaded (0: not known)
     thumbnail: str = ""           # the site's thumbnail link
     thumb_url: str = ""           # the link the thumbnail was downloaded from
     thumb_bytes: bytes | None = field(default=None, repr=False)
@@ -69,6 +71,7 @@ class Video:
     paras_en: Paragraphs | None = None
     translated_by: str | None = None
     base_name: str | None = None  # the short name for its notes, chosen once
+    description: str = ""         # the creator's description, for its show notes (shownotes.py)
 
     def replace(self, **changes):
         return dataclasses.replace(self, **changes)
@@ -86,10 +89,13 @@ class Video:
         return record
 
     @classmethod
-    def from_record(cls, record, key, thumb_bytes=None):
-        """A Video from a kept record, or None if it has no transcript. Fields of the wrong
+    def from_record(cls, record, key, thumb_bytes=None, need_text=True):
+        """A Video from a kept record, or None if it has no transcript (need_text=False: a
+        video brought in from an old note without one is allowed). Fields of the wrong
         type (a damaged file) are left at their defaults."""
-        if not isinstance(record, dict) or not isinstance(record.get("text"), str) or not record["text"]:
+        if not isinstance(record, dict):
+            return None
+        if need_text and (not isinstance(record.get("text"), str) or not record["text"]):
             return None
         values = {"key": key, "thumb_bytes": thumb_bytes}
         for f in dataclasses.fields(cls):
@@ -100,7 +106,7 @@ class Video:
                 value = _pairs(value)
                 if value is None and f.name != "paras_en":
                     value = ()
-            elif f.name == "duration":
+            elif f.name in ("duration", "views"):
                 value = int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
             elif f.name == "is_english":
                 value = bool(value)
@@ -139,8 +145,8 @@ def is_local_server(server):
 @dataclass(frozen=True)
 class Endpoint:
     """Where and how to ask the AI, as the Settings were when a job started."""
-    service: str                  # 'Strata', 'Groq', 'Claude Code', 'Custom', ...
-    server: str                   # the address, or the Claude Code command
+    service: str                  # 'Strata', 'Groq', 'Custom', ...
+    server: str                   # the server's address
     api_key: str = field(default="", repr=False)   # never in a repr, a log line or a traceback
     model: str = DEFAULT_MODEL    # 'auto' until the job has chosen the model
     reasoning: str | None = None  # None: the service's default

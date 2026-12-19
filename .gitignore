@@ -1,7 +1,0 @@
-__pycache__/
-*.pyc
-build/
-dist/
-*.spec
-app_data/
-.pytest_cache/

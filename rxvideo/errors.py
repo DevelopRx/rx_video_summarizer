@@ -3,7 +3,7 @@ the words you see are written in messages.py (str(error) gives them)."""
 import re
 
 
-class Cancelled(Exception):
+class Canceled(Exception):
     """The user clicked Stop."""
 
 
@@ -83,6 +83,12 @@ class Unreachable(AIError):
     base, local, reason = "", False, ""
 
 
+class Disconnected(AIError):
+    """The server hung up after the request was sent, before it had answered (a local server
+    that ran out of memory or crashed, say). local: on this PC; reason: the network's words."""
+    local, reason = False, ""
+
+
 class TooSlow(AIError):
     """The server took longer than the time allowed."""
 
@@ -146,63 +152,6 @@ class EmptyAnswer(AIError):
 
 class NoModel(AIError):
     """The server didn't report a model to use."""
-
-
-# ----- Claude Code -----
-class ClaudeCodeError(AIError):
-    """A problem with Claude Code."""
-    service = "Claude Code"
-
-
-class ClaudeNotInstalled(ClaudeCodeError):
-    """Claude Code wasn't found. desktop_app: only the Claude desktop app is installed."""
-    command, desktop_app = "claude", False
-
-
-class ClaudeNotSignedIn(ClaudeCodeError):
-    """Claude Code isn't signed in. bundled: only the desktop app's copy was found."""
-    bundled = False
-
-
-class ClaudeTooOld(ClaudeCodeError):
-    """This Claude Code is too old for the options the program uses."""
-
-
-class ClaudeNotResponding(ClaudeCodeError):
-    """Claude Code didn't answer within `timeout` seconds."""
-    timeout = 60
-
-
-class ClaudeWontStart(ClaudeCodeError):
-    """Claude Code couldn't be started. exe: its path; reinstall: suggest reinstalling."""
-    exe, reinstall = "", False
-
-
-class ClaudeNotClaude(ClaudeCodeError):
-    """The program found didn't answer like Claude Code (detail: what it said)."""
-    exe = ""
-
-
-class ClaudeUsageLimit(ClaudeCodeError):
-    """The Claude plan's usage limit is reached."""
-
-
-class ClaudeModelUnavailable(ClaudeCodeError):
-    """That model isn't available with this Claude plan."""
-
-
-class ClaudeBadModelName(ClaudeCodeError):
-    """The Model box doesn't hold a model name Claude Code could take (model: what it holds)."""
-    model = ""
-
-
-class ClaudeStopped(ClaudeCodeError):
-    """Claude Code stopped without an answer: exit code, or the time limit."""
-    exit_code, timeout = None, 0
-
-
-class ClaudeFailed(ClaudeCodeError):
-    """Claude Code reported a problem (detail: what it said)."""
 
 
 # What servers say when a request is longer than the model's context

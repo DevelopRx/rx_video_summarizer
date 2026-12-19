@@ -1,8 +1,8 @@
-"""Design tokens: the one place where the window's colours, spacing, sizes and type are set.
+"""Design tokens: the one place where the window's colors, spacing, sizes and type are set.
 
 Everything else in the window uses these names (SPACE.md, COLOR.surface), never a number or a
-colour of its own. The values follow the Cross-Platform Desktop UI Design Guide: Windows
-Fluent's 4 px spacing grid and type ramp, and colour roles with a light and a dark value, each
+color of its own. The values follow the Cross-Platform Desktop UI Design Guide: Windows
+Fluent's 4 px spacing grid and type ramp, and color roles with a light and a dark value, each
 text pair checked for contrast (WCAG AA, at least 4.5:1). See theme.py for how they're applied.
 """
 from dataclasses import dataclass, fields
@@ -31,7 +31,7 @@ class Size:
 
 @dataclass(frozen=True)
 class Colors:
-    """Colour roles: (light, dark)."""
+    """Color roles: (light, dark)."""
     bg: tuple = ("#F5F5F7", "#1C1C1E")              # window background
     surface: tuple = ("#FFFFFF", "#2A2A2E")         # cards, panels, inputs, reading boxes
     surface_alt: tuple = ("#EDEDF0", "#333338")     # status bar, tabs you're not on, code
@@ -64,12 +64,12 @@ COLOR_ROLES = tuple(f.name for f in fields(Colors))
 
 
 def pick(color, dark):
-    """The light or dark value of a colour token."""
+    """The light or dark value of a color token."""
     return color[1] if dark else color[0]
 
 
 class Palette:
-    """Every colour role for one mode, by name: palette.text, palette.surface, ..."""
+    """Every color role for one mode, by name: palette.text, palette.surface, ..."""
 
     def __init__(self, dark):
         self.dark = dark
@@ -78,7 +78,7 @@ class Palette:
 
 
 def contrast(a, b):
-    """WCAG contrast ratio of two "#RRGGBB" colours (1 to 21)."""
+    """WCAG contrast ratio of two "#RRGGBB" colors (1 to 21)."""
     def luminance(color):
         channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
         r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
