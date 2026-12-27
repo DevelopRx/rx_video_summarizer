@@ -17,13 +17,10 @@ class Space:
     md: int = 16    # padding inside cards and panels; window edge
     lg: int = 24    # between sections
     xl: int = 32    # around empty states
-    xxl: int = 48
 
 
 @dataclass(frozen=True)
 class Size:
-    control_h: int = 32        # buttons and inputs
-    statusbar_h: int = 28
     border: int = 1            # every border
     focus: int = 2             # the keyboard focus ring
     reading_pad: int = 12      # inside the reading boxes, around the text

@@ -152,8 +152,8 @@ class MessageDialog:
         bottom.pack(side="bottom", fill="x", pady=(SPACE.sm, 0))
         ok = ttk.Button(bottom, text="OK", command=self.close, default="active", style="Accent.TButton")
         ok.pack(side="right")
-        ttk.Button(bottom, text="Copy all", command=lambda: self.copy(message, "the message")).pack(
-            side="right", padx=(0, SPACE.xs))
+        copy_all = ttk.Button(bottom, text="Copy all", command=lambda: self.copy(message, "the message"))
+        copy_all.pack(side="right", padx=(0, SPACE.xs))
         self.note = tk.StringVar()
         ttk.Label(bottom, textvariable=self.note, style="Muted.TLabel").pack(side="left")
         try:  # Tk's own error / warning / info picture
@@ -181,7 +181,7 @@ class MessageDialog:
             self.note.set("Click a link or command to copy it.")
         text.bind("<Control-c>", lambda _e: self.copy_selection())
         text.bind("<Control-a>", lambda _e: (text.tag_add("sel", "1.0", "end-1c"), "break")[1])
-        win.bind("<Return>", lambda _e: self.close())
+        win.bind("<Return>", lambda e: (copy_all if e.widget is copy_all else ok).invoke())
         win.bind("<Escape>", lambda _e: self.close())
         win.protocol("WM_DELETE_WINDOW", self.close)
         # fit the height to the text (up to 22 lines; it scrolls with the mouse wheel beyond that)
@@ -250,7 +250,7 @@ class MessageDialog:
 class ConfirmDialog:
     """A question with two or three buttons named for what they do ("Replace", "Delete",
     "Cancel"), never Yes and No, in the order of the system (dialog_button_order). Return
-    presses the safe default; Esc cancels. .answer: the chosen value, or None for Cancel."""
+    presses the button with the focus, at first the default one; Esc cancels. .answer: the chosen value, or None for Cancel."""
 
     def __init__(self, title, message, action, parent, *, danger=False, default="cancel",
                  other=None, cancel="Cancel"):
@@ -278,7 +278,7 @@ class ConfirmDialog:
         for i, button in enumerate(buttons):
             button.grid(row=0, column=i, padx=(SPACE.xs if i else 0, 0))
         first = act if default == "action" else stop
-        win.bind("<Return>", lambda _e: first.invoke())
+        win.bind("<Return>", lambda e: (e.widget if e.widget in buttons else first).invoke())
         win.bind("<Escape>", lambda _e: self.close(None))
         win.protocol("WM_DELETE_WINDOW", lambda: self.close(None))
         win.update_idletasks()
@@ -307,10 +307,25 @@ class ConfirmDialog:
         self.win.destroy()
 
 
+def link_at(box, x, y):
+    """The web address under the mouse in a Text box (the video's link, or one in the show
+    notes), or ''."""
+    index = box.index(f"@{x},{y}")
+    tags = box.tag_names(index)
+    name = next((t for t in tags if t.startswith("web_")), "link" if "link" in tags else None)
+    place = box.tag_prevrange(name, f"{index} + 1 chars") if name else ()
+    return box.get(*place).strip() if place else ""
+
+
 def install_edit_menus(root):
     """Right-click on any text box or field: Cut, Copy, Paste and Select All, with the
-    shortcuts shown the system's way. Cut and Paste are left out where nothing can be typed."""
+    shortcuts shown the system's way. Cut and Paste are left out where nothing can be typed.
+    On a link, Copy Link comes first (0.87)."""
     menu = tk.Menu(root, tearoff=0)
+
+    def copy_link(link):
+        root.clipboard_clear()
+        root.clipboard_append(link)
 
     def show(event):
         widget = event.widget
@@ -319,6 +334,10 @@ def install_edit_menus(root):
         except tk.TclError:
             editable = True
         menu.delete(0, "end")
+        link = link_at(widget, event.x, event.y) if isinstance(widget, tk.Text) else ""
+        if link:
+            menu.add_command(label="Copy Link", command=lambda: copy_link(link))
+            menu.add_separator()
         for label, virtual, key, needs_edit in (("Cut", "<<Cut>>", "X", True), ("Copy", "<<Copy>>", "C", False),
                                                 ("Paste", "<<Paste>>", "V", True),
                                                 ("Select All", "<<SelectAll>>", "A", False)):

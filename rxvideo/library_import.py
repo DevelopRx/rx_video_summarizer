@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 from . import library
 from .captions import parse_ts
-from .export import TRANSCRIPT_SUFFIX
+from .export import EDITED_NOTES_HEADING, TRANSCRIPT_SUFFIX
 from .links import is_rumble, is_video_link, site_name, video_key
 from .models import Answer, Video
 from .shownotes import description_from_markdown
@@ -40,6 +40,9 @@ _TIMED_LINE = re.compile(rf"^(?:\[({_TIME})\](?:\([^)\s]*\))?)\s+(.*)$")
 _CHAPTER_ITEM = re.compile(rf"^[-*]\s+\[({_TIME})\](?:\([^)\s]*\))?\s+(.+)$")
 _TRANSCRIPT_LINK = re.compile(r"^Transcript: \[.*\]\(.*\.md\)\s*$")
 _APP_SECTIONS = ("## Show Notes", "## Questions", "## Transcript")
+# where a summary ends in the note, written only if the summary has a line like the ones above
+# itself (0.89). A summary can't hold a comment: export writes its "<" as "&lt;"
+SECTIONS_MARK = "<!-- end of summary -->"
 # the gray notes the window adds under a summary (written as *[...]* in the note): the window
 # adds them again from the summary's flags, so they aren't part of the summary
 _WINDOW_NOTE = re.compile(r"^\*\[(?:The summary was cut off|The connection to the AI ended|"
@@ -67,6 +70,16 @@ def read_yaml(text):
             value = value[1:-1]
         props[kv.group(1)] = str(value)
     return props, text[m.end():]
+
+
+def needs_mark(md):
+    """True if a summary's Markdown has a heading that also starts one of the program's sections."""
+    return any(line.strip() in _APP_SECTIONS for line in md.split("\n"))
+
+
+def summary_from_markdown(md):
+    """A summary as the window writes it in a note, back to its own text (times as [m:ss])."""
+    return _plain(_unlink_times(md)).strip()
 
 
 def _plain(text):
@@ -145,6 +158,17 @@ def _sections(lines):
     return before, found
 
 
+def _question_lines(lines):
+    """The lines of a note's Questions section. An answer can have ## headings of its own (0.87),
+    so it goes on to the end of the note, or to the transcript that notes had up to 0.61."""
+    for n, line in enumerate(lines):
+        if line.strip() == "## Questions" and next(
+                (l.strip() for l in lines[n + 1:] if l.strip()), "").startswith("**Q:"):
+            rest = lines[n + 1:]
+            return rest[:next((i for i, l in enumerate(rest) if l.strip() == "## Transcript"), len(rest))]
+    return []
+
+
 class NoteData(NamedTuple):
     props: dict
     title: str
@@ -160,6 +184,7 @@ class NoteData(NamedTuple):
     questions: list      # [(question, answer text)]
     paras: list          # an embedded transcript (up to 0.61)
     thumb_ref: str       # the thumbnail's path, relative to the note
+    show_notes: str | None = None   # the show notes, if you edited them (0.81)
 
 
 def parse_note(text):
@@ -176,7 +201,7 @@ def parse_note(text):
         title = _plain(lines[i][2:].strip())
         i += 1
     date = channel = summarized = url = thumb = ""
-    views = 0
+    views, linked = 0, False   # linked: past the <link>, only the thumbnail can follow
     # the header: meta lines, the link, the thumbnail (each followed by an empty line)
     while i < len(lines):
         line = lines[i].strip()
@@ -185,6 +210,8 @@ def parse_note(text):
             continue
         link = _LINK_LINE.match(line)
         labeled = re.match(r"^[-*]\s+\*\*(Date|Channel|URL|Link|Views):\*\*\s*(.*)$", line, re.I)
+        if linked and not _THUMB_LINE.match(line):   # the summary, whatever its first words (0.89)
+            break
         if labeled:   # an early layout: "- **Date:** November 7, 2026", "- **URL:** <...>"
             label, value = labeled.group(1).lower(), labeled.group(2).strip()
             if label == "date":
@@ -199,7 +226,7 @@ def parse_note(text):
             summarized = _iso(line[len("Summarized "):])
         elif link and not url:
             if is_video_link(link.group(1)):   # 0.73: a link to another site isn't a video
-                url = link.group(1)
+                url, linked = link.group(1), True
         elif _THUMB_LINE.match(line):
             src = re.search(r'src="([^"]+)"', line) or re.search(r"\]\(([^)\s]+)\)\]", line)
             thumb = src.group(1) if src else ""
@@ -222,8 +249,9 @@ def parse_note(text):
         return None
     key = props.get("id") or video_key(url)
     # the summary ends where the program's own sections begin
-    end = len(rest)
-    for n, line in enumerate(rest):
+    marked = next((n for n, line in enumerate(rest) if line.strip() == SECTIONS_MARK), None)
+    end = len(rest) if marked is None else marked
+    for n, line in enumerate(rest if marked is None else ()):
         stripped = line.strip()
         if stripped in _APP_SECTIONS:
             following = next((l.strip() for l in rest[n + 1:] if l.strip()), "")
@@ -251,8 +279,18 @@ def parse_note(text):
         if m:
             chapters.append((parse_ts(m.group(1)), _plain(m.group(2).strip())))
     description = description_from_markdown("\n".join(sections.get("## Show Notes", [])))
+    show_notes = None
+    if props.get("show_notes") == "edited":   # they can hold headings: all up to the questions
+        lines = [l for l in rest[end:]]
+        until = next((n for n, l in enumerate(lines) if l.strip() == "## Questions" and next(
+            (x.strip() for x in lines[n + 1:] if x.strip()), "").startswith("**Q:")), len(lines))
+        start = next((n for n, l in enumerate(lines[:until]) if l.strip() == "## Show Notes"), None)
+        show_notes = "" if start is None else description_from_markdown(
+            _unlink_times("\n".join(lines[start + 1:until])))
+        description = ""   # the creator's own words are in the transcript file
+        sections = _sections(lines[until:])[1]
     questions, q, answer = [], None, []
-    for line in sections.get("## Questions", []):
+    for line in _question_lines(rest[end:]):
         m = re.match(r"^\*\*Q:\s*(.*?)\*\*\s*$", line.strip())
         if m:
             if q is not None:
@@ -272,7 +310,7 @@ def parse_note(text):
         views = int(props["views"])
     return NoteData(props, props.get("title") or title, url, key, date, views,
                     props.get("channel") or channel, props.get("summarized") or summarized, summary,
-                    chapters, description, questions, paras, thumb)
+                    chapters, description, questions, paras, thumb, show_notes)
 
 
 class TranscriptData(NamedTuple):
@@ -288,13 +326,19 @@ class TranscriptData(NamedTuple):
     paras: list          # the original
     paras_en: list       # the English translation ([] if none)
     translated_by: str
+    show_notes: str | None    # the show notes, if you edited them (0.82)
 
 
 def parse_transcript(text):
     """A '<name> - transcript.md' file (0.70), or None if it has no video link."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     props, body = read_yaml(text)
-    before, sections = _sections(body.split("\n"))
+    lines, show_notes = body.split("\n"), None
+    if props.get("show_notes") == "edited":   # the last section, whatever headings it has
+        start = next((n for n, l in enumerate(lines) if l.strip() == EDITED_NOTES_HEADING), len(lines))
+        show_notes = description_from_markdown(_unlink_times("\n".join(lines[start + 1:])))
+        lines = lines[:start]
+    before, sections = _sections(lines)
     url = props.get("url") or next((m.group(1) for m in map(_LINK_LINE.match, (l.strip() for l in before)) if m), "")
     if not url or not is_video_link(str(url)):
         return None
@@ -318,7 +362,7 @@ def parse_transcript(text):
                           int(props["views"]) if props.get("views", "").isdigit() else views,
                           props.get("channel") or channel,
                           description_from_markdown("\n".join(sections.get("## Description", []))),
-                          chapters or chapters_in_text, paras, paras_en, translated_by)
+                          chapters or chapters_in_text, paras, paras_en, translated_by, show_notes)
 
 
 # ----------------------------------------------------------------------------------
@@ -366,6 +410,14 @@ def _thumb(note_path, ref):
     return None
 
 
+def _read(path):
+    """A note's text, also if another editor saved it in Windows' older encoding."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return path.read_text(encoding="cp1252", errors="replace")
+
+
 def scan(folder, recent_dir=None, progress=None, cancel=None):
     """Read every note and transcript file under folder. Returns ([library.VideoImport], Report).
     progress(done, total) is called as it goes; cancel() returning True stops it (None is returned)."""
@@ -378,9 +430,8 @@ def scan(folder, recent_dir=None, progress=None, cancel=None):
         if progress and n % 10 == 0:
             progress(n, len(files))
         try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            text = path.read_text(encoding="cp1252", errors="replace")   # saved by another editor
+            mtime = path.stat().st_mtime
+            text = _read(path)
         except OSError as e:
             unreadable.append((str(path), str(e)))
             continue
@@ -388,7 +439,8 @@ def scan(folder, recent_dir=None, progress=None, cancel=None):
             if path.stem.endswith(TRANSCRIPT_SUFFIX):
                 data = parse_transcript(text)
                 if data:
-                    transcripts[data.key] = data
+                    if data.key not in transcripts or mtime >= transcripts[data.key][0]:
+                        transcripts[data.key] = (mtime, data)   # of two copies, the newest (0.89)
                 continue
             data = parse_note(text)
         except Exception as e:   # one odd file mustn't stop the rebuild
@@ -398,27 +450,31 @@ def scan(folder, recent_dir=None, progress=None, cancel=None):
         if data is None:
             unreadable.append((str(path), "no video link in it"))
             continue
-        notes.setdefault(data.key, []).append((path, data))
+        notes.setdefault(data.key, []).append((path, data, mtime))
     recent = _recent_copies(recent_dir, set(notes))
     imports, without, duplicates, from_recent = [], [], [], 0
     for key, found in notes.items():
-        found.sort(key=lambda pd: pd[0].stat().st_mtime, reverse=True)   # newest first
+        found.sort(key=lambda f: f[2], reverse=True)   # newest first
         by_style, video_notes = {}, []
-        for path, data in found:
+        for path, data, mtime in found:
             style = style_from_name(path.stem, data.props)
             if style in by_style:
                 duplicates.append((str(by_style[style]), str(path)))
                 continue
             by_style[style] = path
-            mtime = path.stat().st_mtime
             exported = data.props.get("created") or datetime.date.fromtimestamp(mtime).isoformat()
             video_notes.append((style, Answer(data.summary, created=data.summarized), str(path), exported, mtime))
-        video = _video(key, found, transcripts.get(key), recent.get(key))
+        try:
+            video = _video(key, found, transcripts.get(key, (0, None))[1], recent.get(key))
+        except Exception as e:   # as above: only this video is left out
+            log.warning("Couldn't use the notes of %s", key, exc_info=True)
+            unreadable += [(str(path), f"{type(e).__name__}: {e}") for path, _data, _mtime in found]
+            continue
         if recent.get(key):
             from_recent += 1
         if not video.text:
             without.append(video.title)
-        newest_qa = next((d.questions for _p, d in found if d.questions), [])
+        newest_qa = next((d.questions for _p, d, _t in found if d.questions), [])
         imports.append(library.VideoImport(video, video_notes, [(q, Answer(a)) for q, a in newest_qa]))
     if progress:
         progress(len(files), len(files))
@@ -453,12 +509,18 @@ def _recent_copies(recent_dir, keys):
     return found
 
 
+def _seconds(duration):
+    """'12:34' -> 754; 0 if there's none, or it isn't a length (a note edited by hand: "12 min")."""
+    text = str(duration or "").strip()
+    return parse_ts(text) if re.fullmatch(r"(?:\d{1,3}:)?\d{1,3}:\d{2}|\d{1,6}", text) else 0
+
+
 def _video(key, found, transcript, kept):
     """The video's details from its newest note, completed from its transcript file and the
     old Recent copy (both of which are fuller)."""
-    path, note = found[0]
-    thumb = next((t for t in (_thumb(p, d.thumb_ref) for p, d in found) if t), None)
-    embedded = max((d.paras for _p, d in found), key=len)
+    path, note, _mtime = found[0]
+    thumb = next((t for t in (_thumb(p, d.thumb_ref) for p, d, _t in found) if t), None)
+    embedded = max((d.paras for _p, d, _t in found), key=len)
     url = note.url
     youtube_id = key if re.fullmatch(r"[\w-]{11}", key) and not is_rumble(url) else ""
     values = dict(
@@ -470,21 +532,31 @@ def _video(key, found, transcript, kept):
         thumb_bytes=thumb, chapters=tuple(note.chapters), description=note.description,
         language=note.props.get("language", ""), base_name=re.sub(r" - [\w.-]+$", "", path.stem),
         paras=tuple(embedded), text=" ".join(t for _s, t in embedded))
-    duration = note.props.get("duration")
+    duration = _seconds(note.props.get("duration"))
     if transcript:
         values.update(paras=tuple(transcript.paras), text=" ".join(t for _s, t in transcript.paras),
                       chapters=tuple(transcript.chapters) or values["chapters"],
                       description=transcript.description or values["description"],
                       language=transcript.props.get("language") or values["language"],
                       source=transcript.props.get("captions", ""), views=transcript.views or values["views"])
-        duration = duration or transcript.props.get("duration")
+        duration = duration or _seconds(transcript.props.get("duration"))
         if transcript.paras_en:
             values.update(paras_en=tuple(transcript.paras_en), translated_by=transcript.translated_by or None,
                           text_en=" ".join(t for _s, t in transcript.paras_en), is_english=False)
-    values["duration"] = parse_ts(duration) if duration else (values["paras"][-1][0] if values["paras"] else 0)
+    # Not translated (0.90: the usual case) but in another language: not taken for English
+    if values["language"] and values["language"] != "English":
+        values["is_english"] = False
+    # Show notes you edited: the transcript file says (from 0.82), whatever the notes include; else
+    # the newest note with show notes, so an older one can't bring back edits you undid
+    if transcript and transcript.props.get("show_notes") in ("edited", "original"):
+        edited = transcript.show_notes
+    else:
+        edited = next((d.show_notes for _p, d, _t in found if d.show_notes is not None or d.description), None)
+    values["show_notes"] = edited
+    values["duration"] = duration or (values["paras"][-1][0] if values["paras"] else 0)
     video = Video(**values)
     if kept:   # the old Recent copy: the transcript, translation and description as downloaded
-        video = kept.replace(base_name=video.base_name, thumb_bytes=kept.thumb_bytes or video.thumb_bytes,
+        video = kept.replace(base_name=video.base_name, show_notes=edited, thumb_bytes=kept.thumb_bytes or video.thumb_bytes,
                              description=kept.description or video.description,
                              chapters=kept.chapters or video.chapters, views=kept.views or video.views)
     return video
@@ -526,10 +598,7 @@ def _note_key(path):
     """(video key, style) of a note, (None, None) if it has no video link, or None if it
     can't be read now (not remembered, so it is tried again)."""
     try:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            text = path.read_text(encoding="cp1252", errors="replace")   # saved by another editor
+        text = _read(path)
     except OSError:
         return None
     try:

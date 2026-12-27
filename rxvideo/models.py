@@ -20,6 +20,7 @@ class Answer:
     prompt_tokens: int | None = None   # how many tokens of the request the server read
     notes_cut: bool = False        # long videos: some notes were cut short, so details may be missing
     created: str = ""              # summaries: the day it was written, '2026-12-18' ('' if not known)
+    edited: bool = False           # summaries: you edited it (0.80), so it's shown exactly as you left it
 
     def __str__(self):
         return self.text
@@ -72,6 +73,7 @@ class Video:
     translated_by: str | None = None
     base_name: str | None = None  # the short name for its notes, chosen once
     description: str = ""         # the creator's description, for its show notes (shownotes.py)
+    show_notes: str | None = None   # the show notes as you edited them (0.81; None: the description)
 
     def replace(self, **changes):
         return dataclasses.replace(self, **changes)
@@ -177,7 +179,9 @@ class SummaryRequest:
     endpoint: Endpoint
     temperature: float
     name_hint: str | None = None  # a note name you typed for this video, kept over the AI's
-    cached: Video | None = None   # the video, if it's already downloaded
+    cached: Video | None = None   # the video, to use its transcript again (Regenerate)
+    previous: Video | None = None  # Summarize downloads again: the video as it was, for its translation
+    translate: bool = False       # Translate in Settings: a video in another language, into English (0.90)
 
 
 @dataclass(frozen=True)
@@ -188,3 +192,4 @@ class QuestionRequest:
     history: tuple                # ((question, Answer), ...) asked before
     endpoint: Endpoint
     summary: str = ""             # the summary shown, as extra context
+    translate: bool = False       # as in SummaryRequest

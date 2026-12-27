@@ -66,7 +66,7 @@ from ..summarize import drop_title_heading
 from . import conventions as osc
 from . import theme
 from .jobs import JobRunner, run_doctor, run_question, run_rebuild, run_summary, run_test
-from ..library_import import new_notes, notes_for_video
+from ..library_import import SECTIONS_MARK, needs_mark, new_notes, notes_for_video, summary_from_markdown
 from .library_window import LibraryWindow
 from .menus import MenuBar
 from .settings_panel import APPEARANCES, SettingsPanel
@@ -87,6 +87,9 @@ from .widgets import (
 log = logging.getLogger(__name__)
 
 
+EDIT_STYLES = "Edit styles..."   # the last line of the Style list: opens the style editor (0.81)
+NOTES_EDITED = ""   # in App.edited, in place of a style: the video's show notes were edited
+QA_EDITED = "?"     # the same for its questions and answers (0.87)
 KEPT_MARK = "  ✓"   # after a style in the Style list: this video already has a summary in it
 SYSTEM_CHECK_MS = 10_000   # with Appearance set to System, how often to look for a change
 
@@ -102,6 +105,9 @@ class App:
         self.last_style = {}   # video key -> the style shown last (opened first from Recent)
         self.ctx_cache = {}    # (server, model) -> detected context length (None: none found)
         self.unexported = set()   # (video key, style) of summaries written but not exported yet
+        self.edited = set()       # (video key, style) of summaries you edited and didn't export yet
+        self.asked = set()        # video keys with new questions and answers you didn't export yet
+        self.shown_before = None  # (video key, style) shown when a summary job started, if it fails
         self.note_paths = {}      # video key -> {style: path of its exported note}
         self.rebuilding = False
         self.library_window = None   # the Library window, when open
@@ -177,9 +183,10 @@ class App:
         root.minsize(min(int(980 * scale), sw), min(int(600 * scale), sh))   # every control keeps room
         place = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(saved.get("window") or ""))
         if place:
-            w, h, x, y = (int(v) for v in place.groups())
+            # past the left or top edge, Tk writes "+-7" (0.89: the program didn't start again)
+            w, h, x, y = (int(v.replace("+-", "-")) for v in place.groups())
             if w <= sw and h <= sh and -w // 2 < x < sw - 100 and 0 <= y < sh - 100:
-                root.geometry(f"{w}x{h}{x:+d}{y:+d}")
+                root.geometry(f"{w}x{h}+{x}+{y}")   # ("-7" would be 7 pixels from the right)
                 if saved.get("maximized") is True and osc.IS_WIN:
                     root.after_idle(lambda: root.state("zoomed"))
                 return
@@ -191,7 +198,7 @@ class App:
         self.text_size = int_setting(saved.get("text_size"), TEXT_SIZES[2], TEXT_SIZES[0], TEXT_SIZES[1])
         text_font = tkfont.nametofont("TkTextFont").copy()
         self.fonts = {"text": text_font}
-        for name in ("bold", "heading", "title"):
+        for name in ("bold", "heading", "title", "italic", "bold_italic", "heading_italic"):
             self.fonts[name] = text_font.copy()
         self.fonts["code"] = tkfont.nametofont("TkFixedFont").copy()   # code blocks in summaries
         self.ui_fonts = {}   # Tk's own fonts, as they were, for "Larger buttons and labels"
@@ -223,14 +230,19 @@ class App:
         tabs.grid(row=2, column=0, sticky="nsew", pady=(SPACE.md, 0))
         main.rowconfigure(2, weight=1)
         self.summary_tab = SummaryTab(tabs, self.fonts, self.video_length, self.open_video_at, self.open_video,
-                                      on_paste=self.paste_link_box)
+                                      on_paste=self.paste_link_box, on_done=self.finish_edit,
+                                      on_cancel=self.cancel_edit,
+                                      on_day=lambda day: self.transcript_tab.set_day(day))
         self.transcript_tab = TranscriptTab(tabs, self.fonts, self.video_length, self.open_video_at,
-                                            find_key=osc.accel("F"))
-        self.ask_tab = AskTab(tabs, self.fonts, self.video_length, self.open_video_at, self.ask, self.clear_questions)
+                                            find_key=osc.accel("F"), on_open_video=self.open_video)
+        self.ask_tab = AskTab(tabs, self.fonts, self.video_length, self.open_video_at, self.ask, self.clear_questions,
+                              on_edit=self.edit_questions, on_done=self.finish_questions,
+                              on_cancel=self.cancel_questions)
         tabs.add(self.summary_tab.frame, text="Summary")
         tabs.add(self.transcript_tab.frame, text="Transcript")
         tabs.add(self.ask_tab.frame, text="Ask video")
-        for box in (self.summary_tab.box, self.transcript_tab.box, self.ask_tab.box):
+        for box in (self.summary_tab.box, self.summary_tab.editor.box, self.transcript_tab.box, self.ask_tab.box,
+                    self.ask_tab.editor.box):
             osc.bind_zoom_wheel(box, self.zoom_text)
         self.ask_tab.show([])
         self._build_export_row(main, saved)
@@ -252,24 +264,33 @@ class App:
         buttons = ttk.Frame(head)
         buttons.grid(row=0, column=2, sticky="e", padx=(SPACE.xs, 0))
         self.recent_btn = ttk.Menubutton(buttons, text="Recent")
-        self.recent_menu = tk.Menu(self.recent_btn, tearoff=0, postcommand=self.fill_recent_menu)
+        self.recent_menu = tk.Menu(self.recent_btn, tearoff=0, font="AppMenu", postcommand=self.fill_recent_menu)
         self.recent_btn["menu"] = self.recent_menu
         self.recent_btn.pack(side="left")
         Tooltip(self.recent_btn, "Open a video you summarized before, with its transcript, summaries "
                                  "and questions. No new download, no AI.")
+        self.library_btn = ttk.Button(buttons, text="Library", command=self.search_library)
+        self.library_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.library_btn, "Find any video you exported: search, filter and sort them all "
+                                  f"({osc.accel('K')}).")
         self.paste_btn = ttk.Button(buttons, text="Paste", command=self.paste)
         self.paste_btn.pack(side="left", padx=(SPACE.xs, 0))
         Tooltip(self.paste_btn, "Paste the link from the clipboard, without its tracking and playlist extras "
                                 f"({osc.accel('V', shift=True)}). Bold when the clipboard holds a YouTube "
                                 "or Rumble link.")
+        self.clear_btn = ttk.Button(buttons, text="Clear", command=self.clear_window)
+        self.clear_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.clear_btn, "Empty the link box and the three tabs, to start with another video. Your "
+                                "notes and your library stay as they are.")
         self.go_btn = ttk.Button(buttons, text="Summarize", command=self.start, style="Accent.TButton", width=12)
         self.go_btn.pack(side="left", padx=(SPACE.xs, 0))
-        Tooltip(self.go_btn, "Download the captions and write the summary (Enter in the link box).")
+        Tooltip(self.go_btn, "Download the captions, again if the video is already here, and write the "
+                             "summary (Enter in the link box). Regenerate uses the transcript you have.")
         self.stop_btn = ttk.Button(buttons, text="Stop", command=self.stop, state="disabled")
         self.stop_btn.pack(side="left", padx=(SPACE.xs, 0))
         Tooltip(self.stop_btn, "Stop what's running (Esc). Text written so far stays.")
 
-        row = self.style_row = ttk.Frame(head)   # (Settings is placed after this row)
+        row = ttk.Frame(head)
         ttk.Label(head, text="Style").grid(row=1, column=0, sticky="w", padx=(0, SPACE.sm), pady=(SPACE.xs, 0))
         row.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(SPACE.xs, 0))
         saved_styles = saved.get("custom_styles")
@@ -277,17 +298,24 @@ class App:
                               if isinstance(saved_styles, list) else [])
         apply_custom_styles(self.custom_styles)
         self.style = tk.StringVar(value=choice_setting(saved.get("style"), STYLES, "Key Points"))
-        self.style_box = ttk.Combobox(row, textvariable=self.style, values=list(STYLES), state="readonly", width=20,
+        self.style_box = ttk.Combobox(row, textvariable=self.style, values=[*STYLES, EDIT_STYLES], state="readonly", width=20,
                                       postcommand=self.refresh_style_list)
         self.style_box.pack(side="left")
         self.style_box.bind("<<ComboboxSelected>>", lambda _e: self.on_style_selected())
+        Tooltip(self.style_box, "How the summary is written. The last line, Edit styles..., is for adding "
+                                "your own styles, with your own instructions for the AI.")
+        self.style_before = self.style.get()   # back to it after Edit styles...
+        self.style_list_open = False
+        self.style.trace_add("write", self.remember_style)
+        self.watch_style_list()
         self.regen_btn = ttk.Button(row, text="Regenerate", command=self.regenerate, state="disabled")
         self.regen_btn.pack(side="left", padx=(SPACE.xs, 0))
         Tooltip(self.regen_btn, "Write the chosen style again from the same transcript, without downloading "
                                 f"it again ({osc.accel('R')}).")
-        edit_btn = ttk.Button(row, text="Edit styles...", command=self.edit_styles)
-        edit_btn.pack(side="left", padx=(SPACE.xs, 0))
-        Tooltip(edit_btn, "Add your own summary styles, with your own instructions for the AI.")
+        self.edit_btn = ttk.Button(row, text="Edit summary", command=self.edit_summary, state="disabled")
+        self.edit_btn.pack(side="left", padx=(SPACE.xs, 0))
+        Tooltip(self.edit_btn, "Change the summary yourself, and the show notes if they're included "
+                               f"({osc.accel('E')}). Export Markdown then saves it as you left it.")
         self.settings_open = tk.BooleanVar(value=bool(saved.get("settings_open", True)))
         self.settings_btn = ttk.Button(row, command=self.toggle_settings, style="Subtle.TButton", width=14)
         self.settings_btn.pack(side="right")
@@ -320,8 +348,8 @@ class App:
         self.include_show_notes = tk.BooleanVar(value=bool(saved.get("include_show_notes", True)))
         notes_check = ttk.Checkbutton(row, text="Show notes", variable=self.include_show_notes)
         notes_check.pack(side="right", padx=(0, SPACE.sm))
-        Tooltip(notes_check, "Add the video's whole description, its links clickable. Delete "
-                             "what you don't want in the note afterwards.")
+        Tooltip(notes_check, "Add the video's whole description, its links clickable. Edit summary "
+                             "lets you take out what you don't want.")
         ttk.Label(row, text="Include", style="Muted.TLabel").pack(side="right", padx=(SPACE.lg, SPACE.sm))
         ttk.Label(row, text="Note name").pack(side="left")
         self.note_name = tk.StringVar()
@@ -399,8 +427,11 @@ class App:
         """Set the reading text (Summary, Transcript, Ask video) to self.text_size points."""
         size = self.text_size
         for name, extra, weight in (("text", 0, "normal"), ("bold", 0, "bold"), ("heading", 2, "bold"),
-                                    ("title", 5, "bold"), ("code", -1, "normal")):
-            self.fonts[name].configure(size=size + extra, weight=weight)
+                                    ("title", 5, "bold"), ("code", -1, "normal"),
+                                    ("italic", 0, "normal"), ("bold_italic", 0, "bold"),
+                                    ("heading_italic", 2, "bold")):
+            self.fonts[name].configure(size=size + extra, weight=weight,
+                                       slant="italic" if name.endswith("italic") else "roman")
         if hasattr(self, "settings"):
             self.settings.text_size_label.set(f"{size} pt")
             self.transcript_tab.set_indent()
@@ -494,6 +525,10 @@ class App:
             return
         key = video_key(clean_link(text))
         shown = self.video.key if self.video else self.transcript_tab.key
+        if key != shown and self.has_edits():   # your own work isn't cleared by a pasted link
+            self.status.set("What you edited isn't exported yet, so it stays here. Export it first, "
+                            "or click Summarize to go on with the new link.")
+            return
         if (shown is not None or self.summary_tab.has_text()) and key != shown:
             self.clear_video()
         if key != shown:
@@ -522,6 +557,31 @@ class App:
         self.status.set("New link: click Summarize.")
         self.set_busy(False)
 
+    def clear_window(self):
+        """Clear (0.87): an empty link box and empty tabs. Asks first if that would lose a summary
+        or edits you didn't export; what's in the library and the notes isn't touched."""
+        if self.busy:
+            return
+        self.finish_edit()
+        key = self.video.key if self.video else None
+        if key and any(k == key for k, _st in self.unexported | self.edited):
+            if not dialogs.confirm(
+                    "Clear Without Exporting", f"\"{self.video.title}\" has a summary or changes you haven't "
+                    "exported. Clearing loses them.\n\nTo keep them, choose Cancel and click Export "
+                    "Markdown first.", "Clear without exporting", danger=True):
+                return
+            for kept in (self.unexported, self.edited):
+                kept.difference_update([item for item in kept if item[0] == key])
+            for kept in (self.cache, self.summaries, self.qa, self.last_style, self.note_paths):
+                kept.pop(key, None)   # the library still has what you exported
+            self.asked.discard(key)
+        self.url.set("")
+        self.ask_tab.question.set("")
+        self.clear_video()
+        self.tabs.select(0)
+        self.link_entry.focus_set()
+        self.status.set("Cleared. Paste a YouTube or Rumble link and click Summarize.")
+
     @staticmethod
     def transcript_note(video):
         """Short description for the status bar, e.g. 'Transcript: German (auto-generated captions)'."""
@@ -547,7 +607,9 @@ class App:
             return
         if not self.ask_if_in_library(video_key(url)):
             return
-        self.run_job(url, video_key(url), TEMPERATURE)
+        if not self.leave_edits(video_key(url), self.style.get()):
+            return
+        self.run_job(url, video_key(url), TEMPERATURE, reload=True)
 
     def ask_if_in_library(self, key):
         """Summarize with the link of a video you exported before (found by its ID, whatever its
@@ -573,30 +635,192 @@ class App:
         answer = dialogs.confirm(
             "Already in Your Library",
             f"\"{title}\" is already in your library:\n\n{kept}\n\nOpen it to see what you "
-            f"exported, with no download and no AI. {again}",
+            f"exported, with no download and no AI. Summarize again downloads the transcript again. {again}",
             "Open from library", default="action", other=("Summarize again", "again"))
         if answer is True:
             self.open_recent(key)
         return answer == "again"
 
     def regenerate(self):
-        """Write the chosen style again from the transcript already downloaded."""
-        if self.video and self.video.key in self.cache:
+        """Write the chosen style again from the transcript already here, without downloading it
+        (it is downloaded only if there is none: a video brought in from an old note)."""
+        if self.busy:
+            return
+        if self.video and self.video.key in self.cache and self.leave_edits(self.video.key, self.style.get()):
             self.run_job(self.video.url, self.video.key, REGEN_TEMPERATURE)
 
-    def run_job(self, url, key, temperature):
+    # ----- editing the summary (0.80) -----
+    def edit_summary(self):
+        """Edit summary (Ctrl+E): the Summary tab becomes an editor for the summary shown."""
+        if self.busy or self.summary_tab.editing or not self.video or self.summary is None or not self.summary_done:
+            return
+        self.tabs.select(0)
+        included = self.include_show_notes.get()
+        self.summary_tab.edit(self.summary_tab.full_text(self.video, self.summary, self.current_style),
+                              shownotes.shown_text(self.video, self.summary_tab.chapters_shown) if included else None)
+        self.update_button_styles()
+        self.status.set("Editing the summary. Click Done to keep your changes, or Cancel to drop them. "
+                        + ("The show notes are under the summary." if included else
+                           "To edit the show notes too, check Show notes first."))
+
+    def finish_edit(self):
+        """Done: keep the edited summary and go back to reading. Copy, Export and anything that
+        shows another summary do this first, so an edit is never lost on the way (nor one of the
+        questions and answers)."""
+        self.finish_questions()
+        tab = self.summary_tab
+        if not tab.editing:
+            return
+        (text, notes), changed = tab.editor.parts(), tab.editor.changed()
+        tab.stop_editing()
+        key, style = self.video.key, self.current_style
+        before = "\n".join(line.rstrip() for line in
+                           tab.full_text(self.video, self.summary, style).split("\n")).strip("\n")
+        new_text = bool(text) and text != before
+        new_notes = notes is not None and notes != "\n".join(
+            line.rstrip() for line in shownotes.shown_text(self.video, tab.chapters_shown).split("\n")).strip("\n")
+        if changed and (new_text or new_notes):
+            if new_text:
+                self.summary = self.summary.replace(text=text, edited=True)
+                self.summaries.setdefault(key, {})[style] = self.summary
+                self.edited.add((key, style))
+            if new_notes:   # the video's, so for all its styles
+                self.video = self.cache[key] = self.video.replace(show_notes=notes)
+                self.edited.add((key, NOTES_EDITED))
+            self.unexported.add((key, style))
+            tab.show(self.video, self.summary, style)
+            self.status.set("Your changes are kept. Export Markdown saves them in the note and your library.")
+        elif changed and not text:
+            self.status.set("Nothing was left of the summary, so it stays as it was.")
+        else:
+            self.status.set("The summary wasn't changed.")
+        self.update_button_styles()
+
+    def restore_show_notes(self):
+        """Edit > Restore Original Show Notes: the video's description again, instead of your version."""
+        self.finish_edit()
+        if self.busy or not self.video or self.video.show_notes is None:
+            self.status.set("The show notes are the original ones." if self.video else "There's no video open.")
+            return
+        if not dialogs.confirm("Restore Show Notes", "Replace the show notes you edited with the video's "
+                               "original description?", "Restore", danger=True):
+            return
+        key = self.video.key
+        self.video = self.cache[key] = self.video.replace(show_notes=None)
+        self.edited.add((key, NOTES_EDITED))   # (not exported yet)
+        if self.summary is not None:
+            self.unexported.add((key, self.current_style))
+            self.summary_tab.show(self.video, self.summary, self.current_style)
+        self.status.set("The original show notes are back. Export Markdown saves them in the note.")
+
+    def cancel_edit(self):
+        """Cancel: back to the summary as it was, after a question if something was changed."""
+        tab = self.summary_tab
+        if not tab.editing:
+            return
+        if tab.editor.changed() and not dialogs.confirm(
+                "Discard Changes", "Discard the changes you made to the summary since you clicked "
+                "Edit summary?", "Discard changes", danger=True):
+            tab.editor.box.focus_set()
+            return
+        tab.stop_editing()
+        self.update_button_styles()
+        self.status.set("The summary is as it was before you edited it.")
+
+    # ----- editing the questions and answers (0.87) -----
+    def edit_shown(self):
+        """Ctrl+E: edit what's in the tab in front (the summary, unless it's Ask video)."""
+        if self.tabs.index("current") == 2:
+            self.edit_questions()
+        else:
+            self.edit_summary()
+
+    def edit_questions(self):
+        """Edit Q&A: the Ask video tab becomes an editor for the questions and answers."""
+        history = self.qa.get(self.video.key) if self.video else None
+        if self.busy or self.ask_tab.editing or not history:
+            return
+        self.tabs.select(2)
+        self.ask_tab.edit(history)
+        self.update_button_styles()
+        self.status.set("Editing the questions and answers. Each question is a line like **Q: this**, with its "
+                        "answer under it. Click Done to keep your changes, or Cancel to drop them.")
+
+    def finish_questions(self):
+        """Done on the Ask video tab: keep the questions and answers as you left them."""
+        tab = self.ask_tab
+        if not tab.editing:
+            return
+        text, changed = tab.editor.text(), tab.editor.changed()
+        tab.stop_editing()
+        key = self.video.key
+        history = self.qa.get(key, [])
+        edited = tab.edited_history(text, history) if changed else history
+        if [(q, a.text) for q, a in edited] != [(q, a.text) for q, a in tab.edited_history(tab.edit_text(history), history)]:
+            self.qa[key] = edited
+            self.edited.add((key, QA_EDITED))
+            if self.summary is not None:
+                self.unexported.add((key, self.current_style))
+            tab.show(edited)
+            self.status.set("Your changes are kept. Export Markdown saves them in the note and your library"
+                            + ("." if self.include_qa.get() else ", if you check Q&A."))
+        else:
+            self.status.set("The questions and answers weren't changed.")
+        self.update_button_styles()
+
+    def cancel_questions(self):
+        """Cancel on the Ask video tab, after a question if something was changed."""
+        tab = self.ask_tab
+        if not tab.editing:
+            return
+        if tab.editor.changed() and not dialogs.confirm(
+                "Discard Changes", "Discard the changes you made to the questions and answers since you "
+                "clicked Edit Q&A?", "Discard changes", danger=True):
+            tab.editor.box.focus_set()
+            return
+        tab.stop_editing()
+        self.update_button_styles()
+        self.status.set("The questions and answers are as they were before you edited them.")
+
+    def has_edits(self):
+        """True while the video shown is being edited, or has edits that aren't exported."""
+        return self.summary_tab.editing or self.ask_tab.editing or bool(self.video and any(key == self.video.key for key, _st in self.edited))
+
+    def leave_edits(self, key, style):
+        """Before a new summary of video key in style (style None: another video is opened): if
+        that would replace or leave a summary you edited and didn't export, ask. True to go on."""
+        self.finish_edit()
+        shown = self.video.key if self.video else None
+        if (key, style) in self.edited:
+            what = f"You edited the {style} summary and haven't exported it. A new one replaces it."
+        elif shown and shown != key and any(k == shown for k, _st in self.edited):
+            own = "the questions and answers" if {st for k, st in self.edited if k == shown} == {QA_EDITED} \
+                else "a summary"
+            what = (f"You edited {own} of \"{self.video.title}\" and haven't exported it. Going on to "
+                    "another video leaves it behind.")
+        else:
+            return True
+        return bool(dialogs.confirm("Edits Not Exported", f"{what}\n\nTo keep your edits, choose Cancel and "
+                                    "click Export Markdown first.", "Continue without exporting", danger=True))
+
+    def run_job(self, url, key, temperature, reload=False):
+        """Start a summary. reload (Summarize): download the transcript again, even if the video is
+        already here. Otherwise (Regenerate) the transcript that's here is used."""
         if self.busy or self.settings.key_missing():
             return
         if key not in self.cache:
-            self.load_saved(key)  # a video from Recent: no new download
+            self.load_saved(key)  # a video from the library: its notes' name, summaries and questions
         cached = self.cache.get(key)
-        name_hint = None
-        if cached is not None and not cached.text:
+        name_hint = previous = None
+        if cached is not None and reload:
+            name_hint, previous, cached = cached.base_name, cached, None
+        elif cached is not None and not cached.text:
             name_hint = cached.base_name   # its notes' name, not a new one from the AI
             cached = None   # brought in from an old note without its transcript: download it
         if self.video and self.video.key == key and self.note_name.get().strip():
             name_hint = strip_style_suffix(self.note_name.get())  # keep a name you edited
         previous_key = self.video.key if self.video else None
+        self.shown_before = (previous_key, self.current_style) if self.summary is not None else None
         self.video, self.summary, self.summary_done = None, None, False
         self.note_name.set("")
         if cached:  # show the title right away; the summary is written below it
@@ -608,22 +832,44 @@ class App:
             self.ask_tab.show(self.qa.get(key, []))
         endpoint = self.settings.endpoint()
         request = SummaryRequest(url=url, key=key, style=style_spec(self.style.get()), endpoint=endpoint,
-                                 temperature=temperature, name_hint=name_hint, cached=cached)
+                                 temperature=temperature, name_hint=name_hint, cached=cached,
+                                 previous=previous, translate=self.settings.translate.get())
         self.job_key, self.job_service = key, endpoint.label
         self.jobs.start("summary", run_summary, request, dict(self.ctx_cache))
         self.set_busy(True)
+
+    def restore_shown(self):
+        """The job ended before it brought a transcript (stopped, no network, no captions): the video
+        as it was before is still here, so show it again. True if there was one."""
+        key = self.job_key
+        if self.video is not None or key not in self.cache:
+            return False
+        shown_key, style = self.shown_before or (None, None)
+        kept = self.summaries.get(key, {})
+        if shown_key != key or style not in kept:
+            style = self.last_style.get(key) if self.last_style.get(key) in kept else next(iter(kept), None)
+        if style:
+            self.show_saved_summary(key, style)
+        else:
+            self.video = self.cache[key]
+            self.summary_tab.begin(self.video)
+        self.transcript_tab.show(self.video)
+        self.ask_tab.show(self.qa.get(key, []))
+        return True
 
     def ask(self):
         if self.busy or not self.video or not self.video.text or not self.ask_tab.question.get().strip():
             return
         if self.settings.key_missing():
             return
+        self.finish_questions()   # the new one goes under them, as you left them
         question = self.ask_tab.take_question()
         key = self.video.key
         self.ask_tab.start_answer(question)
         endpoint = self.settings.endpoint()
         request = QuestionRequest(video=self.video, question=question, history=tuple(self.qa.get(key, [])),
-                                  endpoint=endpoint, summary=self.summary.text if self.summary else "")
+                                  endpoint=endpoint, summary=self.summary.text if self.summary else "",
+                                  translate=self.settings.translate.get())
         self.job_key, self.job_service = key, endpoint.label
         self.jobs.start("ask", run_question, request, dict(self.ctx_cache))
         self.set_busy(True)
@@ -634,9 +880,11 @@ class App:
             return
         self.jobs.stop()
         took = self.elapsed()
-        if self.video is None and self.job_key in self.cache:
-            self.video = self.cache[self.job_key]  # so Regenerate can use the transcript
         kind = self.jobs.kind
+        if kind == "summary" and self.restore_shown():   # stopped before the download was done
+            self.set_busy(False)
+            self.status.set(f"Stopped after {took}. The transcript you had is still here: Regenerate uses it.")
+            return
         self.set_busy(False)
         if kind == "ask":
             self.ask_tab.note("\n[Stopped]\n")
@@ -663,6 +911,7 @@ class App:
             self.started = time.monotonic()
             self.go_btn.configure(text="Working...", state="disabled")
             self.recent_btn.configure(state="disabled")
+            self.clear_btn.configure(state="disabled")
             self.regen_btn.configure(state="disabled")
             self.stop_btn.configure(state="normal")
             self.root.title(f"Working... — {APP_NAME}")
@@ -673,6 +922,7 @@ class App:
             self.root.configure(cursor="")
             self.go_btn.configure(text="Summarize", state="normal")
             self.recent_btn.configure(state="normal")
+            self.clear_btn.configure(state="normal")
             self.stop_btn.configure(state="disabled")
             self.regen_btn.configure(state="normal" if self.video else "disabled")
             self.root.title(APP_NAME)
@@ -688,6 +938,11 @@ class App:
         self.stop_btn.configure(style="Emphasis.TButton" if self.busy else "TButton")
         done = not self.busy and self.summary_done and self.summary is not None
         self.regen_btn.configure(style="Emphasis.TButton" if done else "TButton")
+        self.edit_btn.configure(state="normal" if done and not self.summary_tab.editing else "disabled")
+        asked = bool(self.video and self.qa.get(self.video.key)) and not self.busy
+        self.ask_tab.edit_btn.configure(state="normal" if asked and not self.ask_tab.editing else "disabled")
+        if hasattr(self, "menus"):
+            self.menus.update_state()
 
     def job_label(self):
         """The running (or last) job's service, for messages about it."""
@@ -786,6 +1041,7 @@ class App:
         self.summaries.setdefault(video.key, {})[done.style] = summary
         self.last_style[video.key] = done.style
         self.unexported.add((video.key, done.style))   # kept only once it's exported
+        self.edited.discard((video.key, done.style))   # (you agreed to replace it)
         view = self.summary_tab.box.yview()[0]
         self.summary_tab.show(video, summary, done.style)
         self.summary_tab.box.yview_moveto(view)
@@ -843,6 +1099,7 @@ class App:
     def on_ask_done(self, value):
         key, question, answer = value
         self.qa.setdefault(key, []).append((question, answer))
+        self.asked.add(key)   # in no note or library until you export with Q&A checked
         took = self.elapsed()
         self.set_busy(False)
         self.ask_tab.show(self.qa[key])
@@ -858,13 +1115,21 @@ class App:
         self.status.set("The question couldn't be answered.")
         dialogs.showerror("Error", message)
 
+    KEPT_TRANSCRIPT = "\n\nThe transcript you had is still here: Regenerate uses it, without a download."
+
     def on_no_transcript(self, message):
+        restored = self.restore_shown()
         self.set_busy(False)
-        self.summary_tab.clear()
+        if restored:
+            message += self.KEPT_TRANSCRIPT
+        else:
+            self.summary_tab.clear()
         self.status.set("No transcript available for this video.")
         dialogs.showwarning("No Transcript", message)
 
     def on_error(self, message):
+        if self.jobs.kind == "summary" and self.restore_shown() and self.video.text:
+            message += self.KEPT_TRANSCRIPT
         self.set_busy(False)  # keep any text already written
         self.status.set("Something went wrong.")
         dialogs.showerror("Error", message)
@@ -953,7 +1218,10 @@ class App:
             return False
         if not kept:
             return False
-        self.cache[key] = kept.video
+        video = kept.video
+        if (key, NOTES_EDITED) in self.edited and key in self.cache:   # edited, not exported yet
+            video = video.replace(show_notes=self.cache[key].show_notes)
+        self.cache[key] = video
         self.summaries[key] = {**kept.summaries, **self.summaries.get(key, {})}
         self.note_paths[key] = kept.paths
         if not self.qa.get(key):
@@ -987,7 +1255,7 @@ class App:
     def open_recent(self, key):
         """Show a video from the library: the summary exported last, the transcript and the
         questions. No download, no AI."""
-        if self.busy:
+        if self.busy or not self.leave_edits(key, None):
             return
         if not self.load_saved(key):
             if key not in self.cache:
@@ -1025,6 +1293,7 @@ class App:
                         "Click Regenerate for a new summary.")
 
     def show_saved_summary(self, key, style):
+        self.finish_edit()
         video, summary = self.cache[key], self.summaries[key][style]
         self.video, self.summary, self.current_style, self.summary_done = video, summary, style, True
         self.summary_tab.show(video, summary, style)
@@ -1040,10 +1309,36 @@ class App:
         """Just before the Style list opens: mark the styles this video already has a summary
         in (kept for Recent too), e.g. "Detailed Notes  ✓"."""
         kept = self.summaries.get(self.video.key, {}) if self.video else {}
-        self.style_box.configure(values=[f"{st}{KEPT_MARK}" if st in kept else st for st in STYLES])
+        self.style_box.configure(values=[f"{st}{KEPT_MARK}" if st in kept else st for st in STYLES] + [EDIT_STYLES])
+        self.style_list_open = True
+
+    def remember_style(self, *_args):
+        """The style as it is now, however it was set: Edit styles... goes back to it."""
+        if self.style.get() in STYLES:
+            self.style_before = self.style.get()
+
+    def watch_style_list(self):
+        """Note when the Style list closes, also with Esc and nothing picked (0.82)."""
+        def closed():
+            self.style_list_open = False
+        try:   # Tk has no public way to the list's own window
+            popdown = self.root.tk.call("ttk::combobox::PopdownWindow", self.style_box)
+            # when idle: a line that was picked is reported first
+            self.root.tk.call("bind", popdown, "<Unmap>",
+                              self.root.register(lambda: self.root.after_idle(closed)))
+        except tk.TclError:
+            log.debug("Couldn't watch the Style list", exc_info=True)
 
     def on_style_selected(self):
-        """Picking a style you already summarized this video in shows that summary again."""
+        """Picking a style you already summarized this video in shows that summary again.
+        Edit styles... opens the style editor, and the style stays as it was; reached with the
+        mouse wheel or the arrow keys, without opening the list, it does nothing."""
+        picked, self.style_list_open = self.style_list_open, False
+        if self.style.get() == EDIT_STYLES:
+            self.style.set(self.style_before if self.style_before in STYLES else "Key Points")
+            if picked:
+                self.root.after_idle(self.edit_styles)
+            return
         if self.style.get().endswith(KEPT_MARK):   # the list's mark isn't part of the name
             self.style.set(self.style.get()[:-len(KEPT_MARK)])
         key, style = (self.video.key if self.video else None), self.style.get()
@@ -1086,14 +1381,24 @@ class App:
     def clear_questions(self):
         if self.busy and self.jobs.kind == "ask":
             return
-        key = self.video.key if self.video else None
+        tab, key = self.ask_tab, self.video.key if self.video else None
+        unsaved = (key, QA_EDITED) in self.edited or key in self.asked or (tab.editing and tab.editor.changed())
+        if unsaved and self.qa.get(key) and not dialogs.confirm(
+                "Clear Questions", "Some of these questions and answers, or your changes to them, aren't in a "
+                "note or your library. Clearing loses them.", "Clear questions", danger=True):
+            return
+        if tab.editing:
+            tab.stop_editing()
         self.qa.pop(key, None)
+        self.edited.discard((key, QA_EDITED))
+        self.asked.discard(key)
         self.ask_tab.show([])
+        self.update_button_styles()
 
     def styles_changed(self, select=None):
         """Called by the style editor after a save or delete."""
         apply_custom_styles(self.custom_styles)
-        self.style_box.configure(values=list(STYLES))
+        self.style_box.configure(values=[*STYLES, EDIT_STYLES])
         if select in STYLES:
             self.style.set(select)
         elif self.style.get() not in STYLES:
@@ -1103,11 +1408,12 @@ class App:
     # ======================================================================
     # Copy and export
     # ======================================================================
-    def window_markdown(self, image_ref=None, include_qa=False, image_zoom=None):
+    def window_markdown(self, image_ref=None, include_qa=False, image_zoom=None, mark=False):
         """The Summary tab as Markdown: the same lines in the same order, with headings, bold
         text, bullets, timestamps (as links) and the thumbnail.
         Then the show notes and the questions, if checked. image_zoom (e.g. "33%") shows the
-        thumbnail smaller, the way Typora does: <img ... style="zoom:33%;" />."""
+        thumbnail smaller, the way Typora does: <img ... style="zoom:33%;" />. mark: if the summary
+        has a heading such as "## Questions" itself, a comment says where it ends (0.89)."""
         video = self.video
         url = video.url if video else ""
         title = video.title if video else "Video"
@@ -1119,8 +1425,10 @@ class App:
             meta = video_meta(video)
             md = (f"# {escape_plain(title)}\n\n" + (f"{escape_plain(meta)}\n\n" if meta else "")
                   + (f"<{url}>\n" if url and re.fullmatch(r"https?://[^\s<>]+", url) else ""))
+        if mark and needs_mark(md):
+            md = f"{md.rstrip()}\n\n{SECTIONS_MARK}\n"
         if video and self.include_show_notes.get():
-            notes = shownotes.markdown(getattr(video, "description", ""))   # all of it
+            notes = shownotes.note_markdown(video, self.summary_tab.chapters_shown)   # as the tab shows them
             if notes:
                 md += f"\n{notes}"
         if include_qa and video:
@@ -1129,6 +1437,10 @@ class App:
                 md += f"\n## Questions\n\n{questions}\n"
         return md
 
+    def edited_notes_included(self):
+        """True if the note gets show notes you edited (none at all counts, if you took them out)."""
+        return bool(self.include_show_notes.get() and self.video and self.video.show_notes is not None)
+
     def summary_created(self):
         """The day the summary shown was written ('2026-12-18'), or '' if not known."""
         return self.summary.created if self.summary is not None else ""
@@ -1136,13 +1448,15 @@ class App:
     def copy_summary(self):
         """Copy as Markdown, the way Export Markdown writes the note: the note properties (YAML),
         the summary (if there is one), and the show notes and questions if they are checked."""
+        self.finish_edit()
         if not self.video and not self.summary_tab.has_text():
             self.status.set("Nothing to copy yet. Summarize a video first.")
             return
         qa = self.include_qa.get()
         md = self.window_markdown(None, qa)
         if self.video:
-            md = front_matter(self.video, self.current_style, self.summary_created()) + md
+            md = front_matter(self.video, self.current_style, self.summary_created(),
+                              edited_notes=self.edited_notes_included()) + md
         self.root.clipboard_clear()
         self.root.clipboard_append(md)
         has_summary = self.summary is not None or not self.video
@@ -1156,6 +1470,7 @@ class App:
     def export_markdown(self):
         """Write the note (with its properties), the video's transcript file and the thumbnail,
         add them to the library, and save the PDF if checked."""
+        self.finish_edit()
         if not self.video or self.summary is None:
             dialogs.showinfo("Nothing to Export", "Summarize a video first.")
             return
@@ -1206,20 +1521,29 @@ class App:
         def make_markdown(ref):
             image["ref"] = ref   # the thumbnail's place next to the note, for the PDF too
             props = front_matter(video, style, self.summary_created(),
-                                 transcript_name(target) if has_transcript else None)
-            md = props + self.window_markdown(ref, qa, image_zoom=EXPORT_THUMB_ZOOM)
+                                 transcript_name(target) if has_transcript else None,
+                                 self.edited_notes_included())
+            md = props + self.window_markdown(ref, qa, image_zoom=EXPORT_THUMB_ZOOM, mark=True)
             return md + (f"\n{transcript_link(target)}\n" if has_transcript else "")
 
         try:
             md_path = export_note(video, base, file_name, make_markdown, target)
-            write_transcript(video, md_path)
-        except OSError as e:
+        except (OSError, ValueError) as e:
+            log.warning("Couldn't write the note %s", target, exc_info=True)
             dialogs.showerror("Export Failed", f"Couldn't write the note:\n\n{e}")
             return
+        problem = None
+        try:
+            write_transcript(video, md_path, self.summary_created())
+        except (OSError, ValueError) as e:   # the note is there: carry on, and say so at the end
+            log.warning("Couldn't write the transcript file of %s", md_path, exc_info=True)
+            problem = e
         self.last_note = md_path
         save_settings(self.current_settings())
-        in_library = self.add_to_library(md_path, qa)
-        extras = ["its transcript file"] if has_transcript else []
+        # are the show notes you edited in a file now, for a rebuild? (the note, or the transcript)
+        notes_kept = self.edited_notes_included() or (has_transcript and problem is None)
+        in_library = self.add_to_library(md_path, qa, notes_kept)
+        extras = ["its transcript file"] if has_transcript and problem is None else []
         if self.settings.save_pdf.get():
             self.status.set("Saving the PDF...")
             self.root.update_idletasks()
@@ -1229,6 +1553,9 @@ class App:
         self.status.set(f"Exported {saved}" + (", and added it to your library." if in_library else ".")
                         + " Click Open folder to see it.")
         play_ding()  # the note is written
+        if problem is not None:
+            dialogs.showwarning("Transcript Not Saved", "The note was saved, but not the video's transcript "
+                                f"file:\n\n{problem}\n\nIf it's open in another program, close it and export again.")
 
     def export_target(self, video, style, search_folder=True):
         """Where this video's note in this style goes, found by the video's ID, never its name
@@ -1275,19 +1602,28 @@ class App:
         name = re.sub(r" \(\d+\)$", "", folder.name)   # "Solar (2)": a second video called Solar
         return folder / f"{with_style_suffix(name, style)}.md", None, None
 
-    def add_to_library(self, md_path, qa):
+    def add_to_library(self, md_path, qa, notes_kept=True):
         """Keep the exported note in the library: the video, the summary as exported and, if
-        Q&A was checked, the questions. True if kept."""
-        from ..library_import import parse_note
+        Q&A was checked, the questions. notes_kept: show notes you edited are in the exported
+        files too, so they count as exported. True if kept."""
         video, style = self.video, self.current_style
-        note = parse_note(self.summary_tab.markdown(video.url, ""))   # the summary without its header
-        summary = (self.summary or Answer("")).with_text(note.summary if note else self.summary.text)
+        # as the tab shows it, whatever headings it has (0.89: a "## Questions" of its own cut it off)
+        summary = (self.summary or Answer("")).with_text(
+            summary_from_markdown(self.summary_tab.markdown(video.url, "", header=False)))
+        if summary.edited:   # exactly as you left it, whatever headings you used
+            summary = self.summary
         try:
             library.save_export(video, style, summary, md_path, self.qa.get(video.key, []) if qa else None)
         except (sqlite3.Error, OSError) as e:
             self.library_failed(e)
             return False
         self.unexported.discard((video.key, style))
+        self.edited.discard((video.key, style))
+        if notes_kept:
+            self.edited.discard((video.key, NOTES_EDITED))
+        if qa:
+            self.edited.discard((video.key, QA_EDITED))
+            self.asked.discard(video.key)
         self.summaries.setdefault(video.key, {})[style] = summary
         self.note_paths.setdefault(video.key, {})[style] = str(md_path)
         self.refresh_library_window()
@@ -1480,6 +1816,7 @@ class App:
         osc.bind_shortcut(root, "c", self.copy_summary, shift=True)
         osc.bind_shortcut(root, "v", self.paste_link_box, shift=True)
         osc.bind_shortcut(root, "r", self.regenerate)
+        osc.bind_shortcut(root, "e", self.edit_shown)
         osc.bind_shortcut(root, "k", self.search_library)
         osc.bind_shortcut(root, "l", self.focus_link)
         osc.bind_shortcut(root, "comma", self.open_settings)
@@ -1506,7 +1843,7 @@ class App:
         """Ctrl+1, 2, 3: Summary, Transcript, Ask video (with the keyboard in the question box)."""
         self.tabs.select(index)
         if index == 2:
-            self.ask_tab.entry.focus_set()
+            (self.ask_tab.editor.box if self.ask_tab.editing else self.ask_tab.entry).focus_set()
 
     def open_settings(self):
         """Settings (Ctrl+, or Cmd+,): show the Settings card and put the keyboard on its first box."""
@@ -1555,6 +1892,7 @@ class App:
             dialogs.showinfo("Log File", f"There's no log file yet. It will be kept here:\n{LOG_FILE}")
 
     def on_close(self):
+        self.finish_edit()
         if self.unexported:
             count = len(self.unexported)
             if not dialogs.confirm(
@@ -1564,6 +1902,13 @@ class App:
                     "kept in your library, so closing now loses "
                     f"{'them' if count != 1 else 'it'}.\n\nClose anyway?", "Close without exporting",
                     danger=True):
+                return
+        elif (any(st == QA_EDITED for _key, st in self.edited)   # exported without Q&A, or asked since
+                or any(self.qa.get(key) for key in self.asked)):
+            if not dialogs.confirm(
+                    "Close Without Exporting", "You have questions and answers, or changes to them, that aren't "
+                    "in a note or your library. Closing now loses them.\n\nTo keep them, choose Cancel, check "
+                    "Q&A and click Export Markdown.\n\nClose anyway?", "Close without exporting", danger=True):
                 return
         if self.busy and self.jobs.token is not None:
             # stop the job, so it doesn't go on after the window is gone

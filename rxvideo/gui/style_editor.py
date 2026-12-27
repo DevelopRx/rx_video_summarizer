@@ -167,6 +167,8 @@ class StyleEditor:
                 self.listbox.selection_set(back)
             return
         self.show(name)
+        self.listbox.selection_clear(0, "end")   # Save selected the style it saved
+        self.listbox.selection_set(self.names().index(name))
 
     def start_new(self, name, suffix, prompt):
         if not self.unsaved_ok():

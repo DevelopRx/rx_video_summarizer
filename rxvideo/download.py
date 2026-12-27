@@ -1,6 +1,6 @@
 """Downloading a video's details and captions with yt-dlp. fetch_transcript() does it in
 steps: read the video's page, pick the caption tracks to try (pick_tracks), download the first
-good one, then YouTube's English translation if the video isn't in English."""
+good one, then (if asked) YouTube's English translation if the video isn't in English."""
 import logging
 import re
 import threading
@@ -169,9 +169,10 @@ _RUMBLE_BROWSER = _Remembered()   # the browser that got through to Rumble last 
 
 
 def _ydl_attempts(site):
-    """yt-dlp settings to try in turn: one for YouTube, one per browser for Rumble."""
+    """yt-dlp settings to try in turn: for YouTube without, then with a JavaScript runtime (slow,
+    and seldom needed for captions); for Rumble one per browser."""
     if site != "Rumble":
-        return [dict(compat.YDL_OPTS)]
+        return [dict(compat.YDL_OPTS), compat.js_options()]
     first = _RUMBLE_BROWSER.get()
     browsers = sorted(compat.IMPERSONATE_BROWSERS, key=lambda b: b != first)
     attempts = [dict(compat.YDL_OPTS, impersonate=compat.impersonate_target(b))
@@ -277,7 +278,7 @@ def _youtube_translation(ydl, page, lang, check):
             return
 
 
-def _read_page(opts, url, site, lang, check, warnings):
+def _read_page(opts, url, site, lang, check, warnings, translate=False):
     """One attempt: read the video's page with these yt-dlp settings and download its captions."""
     with compat.yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -297,7 +298,7 @@ def _read_page(opts, url, site, lang, check, warnings):
                     page.thumb = resp.read()
             except Exception:
                 page.thumb = None
-        if page.track and site == "YouTube" and not is_english(page.track.code):
+        if translate and page.track and site == "YouTube" and not is_english(page.track.code):
             _youtube_translation(ydl, page, lang, check)
         return page
 
@@ -319,9 +320,9 @@ def _no_text(page, warnings):
     return NoTranscript(title=title, site=site, reason=reason, warnings=tuple(warnings))
 
 
-def fetch_transcript(url, lang=CAPTION_LANG, cancel=None):
-    """The video's details and transcript (YouTube or Rumble), as a Video. If a YouTube
-    transcript isn't in English, YouTube's English translation is fetched too (text_en) when
+def fetch_transcript(url, lang=CAPTION_LANG, cancel=None, translate=False):
+    """The video's details and transcript (YouTube or Rumble), as a Video. With
+    translate, if a YouTube transcript isn't in English, YouTube's English translation is fetched too (text_en) when
     it exists. cancel (a CancelToken) stops it between downloads. Only YouTube and Rumble
     video links are read (yt-dlp would read many other sites, which this program isn't made for)."""
     if not is_video_link(url):
@@ -337,12 +338,24 @@ def fetch_transcript(url, lang=CAPTION_LANG, cancel=None):
     for n, opts in enumerate(attempts, 1):
         check()
         more = n < len(attempts)
+        plain_try = site == "YouTube" and more   # without a JavaScript runtime: yt-dlp warns of that
+        if site == "YouTube":
+            notes = _YdlNotes()
         try:
-            page = _read_page(dict(opts, logger=notes), url, site, lang, check, notes.warnings)
+            page = _read_page(dict(opts, logger=notes), url, site, lang, check,
+                              () if plain_try else notes.warnings, translate)
+        except NoTranscript as e:
+            if plain_try and e.reason != "live":
+                log.info("No captions without YouTube's JavaScript check: trying again with it")
+                continue
+            raise
         except compat.yt_dlp.utils.DownloadError as e:
             if site == "Rumble" and http_status(e) == 403 and more:
                 continue  # Rumble turned this browser away: try the next one
             raise _site_error(e, site) from None
+        if plain_try and page.track is None and (page.blocked or not any(page.problems)):
+            log.info("The captions were refused or empty without YouTube's JavaScript check: trying again with it")
+            continue
         if page.track is None and page.blocked and page.site == "Rumble" and more:
             continue  # the page loaded, but Rumble refused the caption files: try the next browser
         if opts.get("impersonate"):

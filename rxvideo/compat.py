@@ -11,6 +11,7 @@ import socket
 import sys
 import threading
 
+from .config import asset_path
 from .errors import SetupProblem
 
 YT_DLP_ERROR = None
@@ -32,9 +33,10 @@ YDL_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
-    # YouTube makes yt-dlp solve a JavaScript check; it can use Deno (its default) or Node
-    "js_runtimes": {"deno": {}, "node": {}},
+    # No JavaScript runtime: captions nearly always come without one, and it's faster (js_options)
+    "js_runtimes": {},
 }
+QUICKJS = "qjs.exe"   # the small JavaScript runtime the program comes with, for Windows (in assets)
 
 # Rumble's bot protection (Cloudflare) only lets in programs that connect like a web browser.
 # Which browsers get through changes over time, so several are tried.
@@ -74,6 +76,17 @@ def setup_problem():
     return None
 
 
+def js_options():
+    """yt-dlp's settings for solving YouTube's JavaScript check, for a video whose captions don't
+    come without it. yt-dlp uses Deno or Node if the PC has one (about 3 seconds), else the
+    QuickJS that comes with the program (about 16 seconds)."""
+    runtimes = {"deno": {}, "node": {}}
+    quickjs = asset_path(QUICKJS) if sys.platform == "win32" else None
+    if quickjs:
+        runtimes["quickjs"] = {"path": str(quickjs)}
+    return dict(YDL_OPTS, js_runtimes=runtimes)
+
+
 def js_runtime_problem():
     """None if yt-dlp has a JavaScript runtime it can use for YouTube. Otherwise
     ("missing", ""), ("old", "Deno 2.1.0") for one that's too old, or ("ejs", "") when
@@ -83,7 +96,7 @@ def js_runtime_problem():
     if importlib.util.find_spec("yt_dlp_ejs") is None:
         return "ejs", ""
     try:
-        with yt_dlp.YoutubeDL(dict(YDL_OPTS)) as ydl:   # yt-dlp's own check, as it will run
+        with yt_dlp.YoutubeDL(js_options()) as ydl:   # yt-dlp's own check, as it will run
             found = [r.info for r in ydl._js_runtimes.values() if r is not None and r.info is not None]
         if any(i.supported for i in found):
             return None
@@ -194,7 +207,7 @@ def doctor():
     def add(status, what, details=""):
         results.append((status, what, details))
 
-    from .config import SERVICES_PROBLEM, asset_path
+    from .config import SERVICES_PROBLEM
     files = ("services.json", "ding.wav", "icon_16.png", "icon_32.png", "icon_48.png",
              "OpenSans-Regular.ttf", "OpenSans-Bold.ttf", "OpenSans-Italic.ttf", "OpenSans-BoldItalic.ttf")
     missing = [name for name in files if not asset_path(name)]
@@ -248,7 +261,7 @@ def doctor():
         add("OK", f"yt-dlp {yt_dlp.version.__version__}")
         js = js_runtime_problem()
         add("OK", "JavaScript runtime for YouTube") if js is None else \
-            add("FAIL", "JavaScript runtime for YouTube", messages.js_runtime_help(js))
+            add("WARN", "JavaScript runtime for YouTube", messages.js_runtime_help(js))
         imp = impersonation_problem()
         add("OK", "curl_cffi (Rumble)") if imp is None else \
             add("WARN", "curl_cffi (Rumble)", messages.impersonation_help(*imp))

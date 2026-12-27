@@ -11,6 +11,7 @@ Search uses SQLite's full-text index (FTS5) when this Python has it, else a plai
 """
 import contextlib
 import datetime
+import itertools
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ log = logging.getLogger(__name__)
 
 DB_NAME = "library.db"
 SCHEMA_VERSION = 1
-RECENT_COUNT = 30   # videos in the Recent menu
+RECENT_COUNT = 5   # videos in the Recent menu; the Library window has them all
 
 
 def db_path():
@@ -129,7 +130,7 @@ def _db(path=None):
 
 def _flags(answer):
     return json.dumps({"cut_off": answer.cut_off, "incomplete": answer.incomplete,
-                       "notes_cut": answer.notes_cut})
+                       "notes_cut": answer.notes_cut, **({"edited": True} if answer.edited else {})})
 
 
 def _answer(text, flags, created=""):
@@ -139,7 +140,7 @@ def _answer(text, flags, created=""):
         f = {}
     f = f if isinstance(f, dict) else {}
     return Answer(text, cut_off=bool(f.get("cut_off")), incomplete=bool(f.get("incomplete")),
-                  notes_cut=bool(f.get("notes_cut")), created=created or "")
+                  notes_cut=bool(f.get("notes_cut")), created=created or "", edited=bool(f.get("edited")))
 
 
 def _put_video(con, video, opened=None):
@@ -182,7 +183,7 @@ def _reindex(con, key):
         "SELECT summary FROM notes WHERE key = ? ORDER BY style", (key,)))
     answers = "\n\n".join(f"{q}\n{a}" for q, a in con.execute(
         "SELECT question, answer FROM questions WHERE key = ? ORDER BY pos", (key,)))
-    description = record.get("description") if isinstance(record.get("description"), str) else ""
+    description = next((record[f] for f in ("show_notes", "description") if isinstance(record.get(f), str)), "")
     con.execute("INSERT INTO search (key, " + ", ".join(_SEARCH_COLUMNS) + ") VALUES (?, ?, ?, ?, ?, ?)",
                 (key, row[0], row[1], (summaries + "\n\n" + answers).strip(), transcript, description))
 
@@ -233,6 +234,16 @@ class Merged(NamedTuple):
     moved: int       # notes the library had lost, found again (moved or renamed)
 
 
+def _edited_notes(con, key):
+    """The show notes you edited of a video in the library, or None."""
+    row = con.execute("SELECT record FROM videos WHERE key = ?", (key,)).fetchone()
+    try:
+        notes = json.loads(row[0]).get("show_notes")
+    except (ValueError, AttributeError):   # a damaged record
+        return None
+    return notes if isinstance(notes, str) else None
+
+
 def merge(videos, path=None):
     """Rescan: add what a folder holds without taking anything out. New videos are added
     whole. For a video already kept: a style the library doesn't have is added, and a note
@@ -264,7 +275,10 @@ def merge(videos, path=None):
                 _put_note(con, key, style, answer, note, exported)
                 changed = True
             if not row[0] and item.video.text:   # the library had no transcript; the folder has
-                _put_video(con, item.video, 0)
+                video = item.video
+                if video.show_notes is None:   # yours stay, if the folder's notes have none (0.82)
+                    video = video.replace(show_notes=_edited_notes(con, key))
+                _put_video(con, video, 0)
                 changed = True
             if changed:
                 _reindex(con, key)
@@ -422,18 +436,56 @@ def count():
         return con.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
 
 
-def built_on():
-    """The day the library was last rebuilt from the notes folder, or None."""
-    with _db() as con:
-        row = con.execute("SELECT value FROM meta WHERE name = 'built'").fetchone()
-    return row[0] if row else None
+NEAR_WORDS = 10   # "close together": at most this many other words in between
+_HEAD, _BODY = "{title channel}", "{summary transcript shownotes}"
 
 
-def fts_query(text):
+_WORD_RE = re.compile(r"[^\W_]+")
+_TERM_RE = re.compile(r'["“”„]([^"“”„]*)(["“”„]?)|[^\W_]+')
+
+
+def search_terms(text):
+    """What to search for, each once: [(words, start)]. A word outside quotes is also found as
+    the start of a longer one (start is True). Words in "quotes" are one term, found exactly:
+    whole words, next to each other, in that order (0.75). Until the closing quote is typed,
+    the last word may still be the start of one."""
+    terms = []
+    for m in _TERM_RE.finditer((text or "").lower()):
+        if m.group(1) is None:
+            terms.append((m.group(), True))
+        elif words := _WORD_RE.findall(m.group(1)):
+            terms.append((" ".join(words), not m.group(2)))
+    return list(dict.fromkeys(terms))
+
+
+def fts_query(text, where="near"):
     """What you typed as a safe FTS5 query: every word must be there (as the start of a
-    word), and quotes, *, -, NEAR, OR and the like are just text, never query syntax."""
-    words = re.findall(r"\w+", text or "")
-    return " ".join(f'"{w}"*' for w in words)
+    word), and every phrase in quotes exactly; *, -, NEAR, OR and the like are just text,
+    never query syntax. A phrase counts as one word below.
+
+    where="anywhere": each word anywhere in the video's text. In a transcript of an hour, most
+    words are somewhere, so two of them matched almost as many videos as "or" would (0.74).
+    where="title": every word in the title or channel.
+    where="near": the words close together, or some of them in the title or channel and the
+    rest close together in the summaries, transcript or description."""
+    quoted = [f'"{words}"' + "*" * start for words, start in search_terms(text)]
+    if where == "title":
+        return f"{_HEAD} : ({' AND '.join(quoted)})"
+    if where == "anywhere" or len(quoted) < 2:
+        return " AND ".join(quoted)
+    # every way to split the words between the title and the rest; for a long search only the
+    # simplest ones, as the number of ways doubles with each word
+    count = len(quoted)
+    sizes = range(count + 1) if count <= 5 else (0, 1, count - 1, count)
+    ways = []
+    for size in sizes:
+        for body in itertools.combinations(quoted, size):
+            head = [w for w in quoted if w not in body]
+            parts = [f"{_HEAD} : ({' AND '.join(head)})"] if head else []
+            if body:
+                parts.append(f"{_BODY} : NEAR({' '.join(body)}, {NEAR_WORDS})")
+            ways.append(f"({' AND '.join(parts)})")
+    return " OR ".join(ways)
 
 
 class Found(NamedTuple):
@@ -444,26 +496,30 @@ class Found(NamedTuple):
     snippet: str
 
 
-def search(text, limit=200):
-    """Videos matching the words, best first (titles count most): a list of Found. An empty
-    search lists every video, newest first. limit=None: every match."""
+def search(text, limit=200, where="near"):
+    """Videos matching every word, best first (titles count most): a list of Found. where is
+    "near", "title" or "anywhere" (see fts_query); the plain search, without FTS5, can't tell
+    how close words are, so there "near" is the same as "anywhere", and a phrase in quotes is
+    found inside longer words too. An empty search lists every video, newest first.
+    limit=None: every match."""
     limit = -1 if limit is None else limit   # SQLite: LIMIT -1 is no limit
-    words = re.findall(r"\w+", text or "")
+    terms = search_terms(text)
     with _db() as con:
-        if not words:
+        if not terms:
             rows = con.execute("SELECT key, title, channel, published, '' FROM videos "
                                "ORDER BY opened DESC LIMIT ?", (limit,)).fetchall()
         elif has_fts():
             rows = con.execute(
                 "SELECT v.key, v.title, v.channel, v.published, "
-                "snippet(search, -1, '«', '»', '…', 14) FROM search JOIN videos v ON v.key = search.key "
+                "snippet(search, -1, '«', '»', '…', 24) FROM search JOIN videos v ON v.key = search.key "
                 "WHERE search MATCH ? ORDER BY bm25(search, 0, 10.0, 5.0, 2.0, 1.0, 1.0) LIMIT ?",
-                (fts_query(text), limit)).fetchall()
+                (fts_query(text, where), limit)).fetchall()
         else:
-            where = " AND ".join("(" + " OR ".join(f"s.{c} LIKE ?" for c in _SEARCH_COLUMNS) + ")" for _ in words)
-            params = [f"%{w}%" for w in words for _ in _SEARCH_COLUMNS]
+            columns = ("title", "channel") if where == "title" else _SEARCH_COLUMNS
+            matches = " AND ".join("(" + " OR ".join(f"s.{c} LIKE ?" for c in columns) + ")" for _ in terms)
+            params = [f"%{words}%" for words, _start in terms for _ in columns]
             rows = con.execute(f"SELECT v.key, v.title, v.channel, v.published, '' FROM search s "
-                               f"JOIN videos v ON v.key = s.key WHERE {where} ORDER BY v.opened DESC LIMIT ?",
+                               f"JOIN videos v ON v.key = s.key WHERE {matches} ORDER BY v.opened DESC LIMIT ?",
                                (*params, limit)).fetchall()
     return [Found(*(r[:4]), re.sub(r"\s+", " ", r[4] or "").strip()) for r in rows]
 

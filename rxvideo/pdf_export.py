@@ -28,15 +28,6 @@ LINE_HEIGHT = 1.45   # space between lines in paragraphs and lists, like a web p
 _SPACED = f' style="line-height:{LINE_HEIGHT}"'
 
 
-def available():
-    """True if fpdf2 is installed."""
-    try:
-        import fpdf  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 # ----- Markdown -> simple HTML -----
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
@@ -64,7 +55,7 @@ def _plain(text):
     """A line's text without Markdown: for bookmarks."""
     text = _LINK.sub(lambda m: m.group(1), text)
     text = _AUTOLINK.sub(lambda m: m.group(1), text)
-    text = re.sub(r"\*\*(.+?)\*\*|\*(.+?)\*|`([^`]+)`", lambda m: next(g for g in m.groups() if g), text)
+    text = re.sub(r"\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|`([^`]+)`", lambda m: next(g for g in m.groups() if g), text)
     return _decode_entities(_ESCAPED.sub(r"\1", text)).strip()
 
 
@@ -92,6 +83,7 @@ def _inline(text, keep=None):
                                         f"{html.escape(m.group(1))}</a>"), text)
     text = _ESCAPED.sub(lambda m: hold(html.escape(m.group(1))), text)
     text = html.escape(_decode_entities(text), quote=False)
+    text = re.sub(r"(?<!\*)\*\*\*(?!\*)(.+?)(?<!\*)\*\*\*(?!\*)", r"<b><i>\1</i></b>", text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
     if not top:
@@ -153,6 +145,7 @@ def markdown_to_html(md, base_folder=None):
     # all text itself, so it's taken out again
     md = _FRONT_MATTER.sub("", restore_code(md.replace("\r\n", "\n")))
     out, para, lists, code = [], [], [], None
+    item_break = False   # did the list item's last line end in a line break?
     fences = CodeFences()
 
     def end_para():
@@ -226,10 +219,12 @@ def markdown_to_html(md, base_folder=None):
                 start_attr = f' start="{first}"' if kind == "ol" and first != 1 else ""
                 out.append(f"<{kind}{start_attr}{_SPACED}>")
                 lists.append((kind, depth))
-            out.append(f"<li>{_inline(item.group(3))}</li>")
+            out.append(f"<li>{_inline(item.group(3).rstrip())}</li>")
+            item_break = line.endswith("  ")
             continue
         if lists:   # a line that continues the last list item
-            out[-1] = out[-1][:-5] + " " + _inline(stripped) + "</li>"
+            out[-1] = out[-1][:-5] + ("<br>" if item_break else " ") + _inline(stripped) + "</li>"
+            item_break = line.endswith("  ")
             continue
         para.append((stripped, line.endswith("  ")))
     end_para()

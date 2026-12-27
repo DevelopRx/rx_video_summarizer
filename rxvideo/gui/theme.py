@@ -28,7 +28,9 @@ BODY_FONTS = ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkT
 APP_FONTS = {"AppBold": (0, "bold"), "AppCaption": (TYPE_PT["caption"] - TYPE_PT["body"], "normal"),
              "AppSubtitle": (TYPE_PT["subtitle"] - TYPE_PT["body"], "bold"),
              "AppTitle": (TYPE_PT["title"] - TYPE_PT["body"], "bold"),
+             "AppMenu": (2, "normal"),   # the Recent list
              "AppTab": (1, "normal"), "AppTabBold": (1, "bold")}
+LINE_PX = 17   # a line of body text at 100% display scaling, in pixels (Segoe UI, 10 pt)
 
 
 # ----- fonts -----
@@ -54,6 +56,12 @@ def sync_fonts():
     body = tkfont.nametofont("TkDefaultFont").actual("size")
     for name, (extra, weight) in APP_FONTS.items():
         _fonts[name].configure(size=max(6, body + extra), weight=weight)
+
+
+def text_scale():
+    """How much taller the window's text is than at 100% display scaling (1.25 at 125%, more
+    with Larger buttons and labels), for sizes given in pixels. Never less than 1."""
+    return max(1.0, tkfont.nametofont("TkDefaultFont").metrics("linespace") / LINE_PX)
 
 
 # ----- colors -----
@@ -112,6 +120,9 @@ def _style_ttk(s, p):
           bordercolor=[("focus", p.focus), ("disabled", p.border)],
           foreground=[("disabled", p.disabled_text)])
     s.configure("Emphasis.TButton", font="AppBold")
+    s.configure("Tool.TButton", padding=SPACE.xxs + 2, width=0, relief="flat", background=p.surface,
+                bordercolor=p.surface, lightcolor=p.surface, darkcolor=p.surface, font="AppBold")
+    s.map("Tool.TButton", bordercolor=[("active", p.border)])
     s.configure("Accent.TButton", padding=pad, background=p.accent, foreground=p.on_accent,
                 bordercolor=p.accent, lightcolor=p.accent, darkcolor=p.accent, font="AppBold",
                 focuscolor=p.on_accent)
@@ -172,11 +183,14 @@ def _style_ttk(s, p):
           foreground=[("selected", p.text), ("active", p.text)], font=[("selected", "AppTabBold")],
           expand=[("selected", (1, 2, 1, 0))])
     # scroll bars, progress, separators
-    s.configure("Vertical.TScrollbar", background=p.surface_alt, troughcolor=p.surface, bordercolor=p.surface,
-                lightcolor=p.surface_alt, darkcolor=p.surface_alt, arrowcolor=p.text_muted, gripcount=0,
-                arrowsize=round(unit * 0.85))
-    s.map("Vertical.TScrollbar", background=[("active", p.border), ("pressed", p.border_strong)],
-          lightcolor=[("active", p.border)], darkcolor=[("active", p.border)])
+    for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        s.configure(bar, background=p.surface_alt, troughcolor=p.surface, bordercolor=p.surface,
+                    lightcolor=p.surface_alt, darkcolor=p.surface_alt, arrowcolor=p.text_muted, gripcount=0,
+                    arrowsize=round(unit * 0.85))
+        s.map(bar, background=[("active", p.border), ("pressed", p.border_strong)],
+              lightcolor=[("active", p.border)], darkcolor=[("active", p.border)])
+    # the Library's table: Tk's rows are 20 px whatever the text size, which cut the text off at 125%
+    s.configure("Treeview", rowheight=unit + 5)
     s.configure("TProgressbar", background=p.accent, troughcolor=p.surface, bordercolor=p.border,
                 lightcolor=p.accent, darkcolor=p.accent, thickness=6)
     s.configure("TSeparator", background=p.border)

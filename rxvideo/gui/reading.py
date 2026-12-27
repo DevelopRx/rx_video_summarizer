@@ -1,6 +1,7 @@
 """What the three reading boxes (Summary, Transcript, Ask video) share: their look, clickable
 times, the hand cursor and a comfortable line length. Their colors follow light and dark mode.
-They are read-only (0.73): you can select and copy, but not type, paste or delete."""
+They are read-only (0.73): you can select and copy, but not type, paste or delete. Edit summary
+(0.80) has a box of its own (summary_editor.py)."""
 from . import theme
 from .tokens import SIZE, SPACE
 from .widgets import READING_CHARS, ScrolledText
@@ -13,7 +14,10 @@ def reading_box(parent, fonts, height, on_time, extra_tags=None):
     box = ScrolledText(parent, wrap="word", font=fonts["text"], padx=SIZE.reading_pad,
                        pady=SIZE.reading_pad, height=height)
     box.tag_configure("b", font=fonts["bold"])
+    box.tag_configure("i", font=fonts["italic"])
+    box.tag_configure("bi", font=fonts["bold_italic"])
     box.tag_configure("h", font=fonts["heading"], spacing1=SPACE.xs, spacing3=SPACE.xxs)
+    box.tag_configure("hi", font=fonts["heading_italic"])   # italic words in a heading
     box.tag_configure("code", font=fonts["code"])
     box.tag_configure("you", font=fonts["bold"], spacing1=SPACE.sm, spacing3=SPACE.xxs)
     box.tag_configure("ts", underline=True)
@@ -35,10 +39,6 @@ def reading_box(parent, fonts, height, on_time, extra_tags=None):
     return box
 
 
-# What typing, pasting, cutting, deleting and undo do to a Text box (Tk's own bindings)
-_CHANGES = frozenset({"insert", "delete", "replace"})
-
-
 def read_only(box):
     """Make a Text box read-only for you but not for the program (0.73). Unlike
     state="disabled", the program's own box.insert and box.delete still work, so the code that
@@ -47,16 +47,20 @@ def read_only(box):
 
     Tk's typing, Paste, Cut, Delete and Undo all change the box through its Tcl command, so
     that command is replaced by one that ignores changes; the program writes through the real
-    one, which this gives box.insert, box.delete and box.replace."""
+    one, which this gives box.insert, box.delete and box.replace.
+
+    The replacement is written in Tcl, not Python (0.87): Tk's own bindings expect some
+    commands to fail, such as Copy with nothing selected, and catch the error. An error in a
+    Python command also ended the program's main loop, although Tk had caught it."""
     real = box._w + "_rx_text"
     box.tk.call("rename", box._w, real)
 
-    def command(op, *args):
-        if op in _CHANGES or (op == "edit" and args[:1] in (("undo",), ("redo",))):
+    box.tk.call("proc", box._w, "op args", f"""
+        if {{$op in {{insert delete replace}} || ($op eq "edit" && [lindex $args 0] in {{undo redo}})}} {{
             return ""
-        return box.tk.call((real, op) + args)
-
-    box.tk.createcommand(box._w, command)
+        }}
+        tailcall {{{real}}} $op {{*}}$args
+    """)
     if box._tclCommands is None:   # so destroying the box removes the command too
         box._tclCommands = []
     box._tclCommands.append(box._w)

@@ -1,0 +1,30 @@
+RX VIDEO SUMMARIZER: READ ME FIRST
+
+Before you unzip
+  1. Right-click the zip file and choose Properties.
+  2. At the bottom of the General tab, check Unblock, then click OK.
+     (If there is no Unblock box, skip this.)
+  3. Right-click the zip file again and choose Extract All. Pick a normal folder, such as
+     Documents, not C:\Program Files. Don't run the program from inside the zip.
+  4. Open the "Rx Video Summarizer" folder and double-click "Rx Video Summarizer.exe".
+
+If you see a blue window that says "Windows protected your PC"
+  1. Click More info.
+  2. Click Run anyway.
+
+  Windows shows this for new programs it doesn't recognize. This one isn't signed with a paid
+  certificate. The message doesn't mean that a virus was found.
+
+  Only do this if you got the zip from someone you trust.
+
+If there is no "Run anyway" button
+  The computer may be managed by a workplace or school, or have Smart App Control turned on.
+  Leave those protections on. On a managed computer, ask whoever looks after it.
+
+Updating from an older version
+  Close the program, then unzip the new version over the old folder. Your library and settings
+  are in the app_data folder, which is kept.
+
+  Coming from 0.84? You can also delete its _internal folder, which isn't used anymore.
+
+More help is in README.md, in the program's folder, or press F1 in the program.

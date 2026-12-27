@@ -50,8 +50,8 @@ def wait_text(seconds):
 def js_runtime_help(problem):
     """What to do about a missing or old JavaScript runtime (compat.js_runtime_problem())."""
     kind, detail = problem
-    head = ("YouTube makes yt-dlp solve a JavaScript check before it gives out captions. "
-            "Without that, yt-dlp often gets no captions, and videos show \"no transcript\".\n\n")
+    head = ("For some videos, YouTube makes yt-dlp solve a JavaScript check before it gives out "
+            "captions. Most work without it; the others show \"no transcript\".\n\n")
     if kind == "ejs":
         return (head + "yt-dlp's helper package for that check (yt-dlp-ejs) is missing. Reinstall "
                 f"yt-dlp with it, then restart this program:\n    {INSTALL_CMD}")
@@ -61,7 +61,9 @@ def js_runtime_help(problem):
         return (head + f"The JavaScript runtime found ({detail}) is too old for yt-dlp. Update it:\n"
                 f"    {update}\n\nThen {_restart_hint()}, so they use the new one.")
     if sys.platform.startswith("win"):
-        how = ("Install Deno once (a free JavaScript runtime). In PowerShell or Command Prompt:\n"
+        how = ("This program comes with one (QuickJS, qjs.exe), but it's missing or can't run: a virus "
+               "scanner may have blocked it. Get the program again, or install Deno once (a free "
+               "JavaScript runtime). In PowerShell or Command Prompt:\n"
                "    winget install DenoLand.Deno\n"
                "or in PowerShell:  irm https://deno.land/install.ps1 | iex  \n\n")
     else:

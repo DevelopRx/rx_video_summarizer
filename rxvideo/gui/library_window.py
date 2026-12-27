@@ -1,8 +1,11 @@
 """The Library window (Ctrl+K), 0.71: every video you exported, to find, sort, filter and open.
 
 Search finds words in the title, channel, summaries, answers, transcript and description,
-best matches first, with the matching words shown under the list. Filters narrow it down by
-channel, site, style, length and dates; a click on a column heading sorts by it. Notes that
+best matches first, with the matching words shown under the list. Every word must be there,
+and close together unless you choose otherwise (0.74); words in "quotes" are found exactly as
+written (0.75). Filters narrow it down by channel,
+site, style, length and dates; a click on a column heading sorts by it, and a double-click on
+its right edge fits the column to its contents, as in a spreadsheet (0.74). Notes that
 were moved or deleted since they were exported are marked, with Rescan to find them again
 and Remove from Library to take the video out. Nothing here changes your notes.
 """
@@ -11,6 +14,7 @@ import re
 import sqlite3
 import tkinter as tk
 import webbrowser
+from tkinter import font as tkfont
 from tkinter import ttk
 
 from .. import library
@@ -30,8 +34,13 @@ LENGTHS = {   # label -> (from, to) in seconds
     "Over 1 hour": (3600, None),
 }
 MISSING_MARK = "⚠ "
+WHERE = {   # label -> where library.search looks for the words
+    "Words close together": "near",
+    "Words in title or channel": "title",
+    "Words anywhere": "anywhere",
+}
 
-# column id -> (heading, width, stretch, sort key)
+# column id -> (heading, width at 100% display scaling, stretch, sort key)
 COLUMNS = {
     "#0": ("Title", 380, True, lambda e: e.title.casefold()),
     "channel": ("Channel", 170, False, lambda e: e.channel.casefold()),
@@ -39,7 +48,7 @@ COLUMNS = {
     "published": ("Published", 90, False, lambda e: e.published),
     "length": ("Length", 64, False, lambda e: e.duration),
     "styles": ("Styles", 150, False, lambda e: ", ".join(sorted(e.styles))),
-    "summarized": ("Summarized", 90, False, lambda e: e.summarized),
+    "summarized": ("Summarized", 100, False, lambda e: e.summarized),
     "exported": ("Exported", 90, False, lambda e: e.exported),
 }
 
@@ -84,8 +93,11 @@ class LibraryWindow:
         win = self.win = tk.Toplevel(app.root)
         win.title("Library")
         win.transient(app.root)
-        win.geometry("1180x640")
-        win.minsize(760, 420)
+        # sized from the text, as wide as it needs at 125%, 150%..., but never past the screen
+        scale = theme.text_scale()
+        sw, sh = int(win.winfo_screenwidth() * 0.94), int(win.winfo_screenheight() * 0.86)
+        win.geometry(f"{min(int(1180 * scale), sw)}x{min(int(640 * scale), sh)}")
+        win.minsize(min(int(760 * scale), sw), min(int(420 * scale), sh))
         win.bind("<Escape>", lambda _e: win.destroy())
         theme.window_opened(win)
         frame = ttk.Frame(win, padding=SPACE.md)
@@ -102,9 +114,16 @@ class LibraryWindow:
         entry.pack(side="left", fill="x", expand=True, padx=(SPACE.sm, SPACE.sm))
         Tooltip(entry, "Words in the title, channel, summaries, answers, transcript or description. "
                        "Every word must be there; the start of a word is enough (sol pan finds "
-                       "solar panels). Best matches first.")
+                       "solar panels). Put words in quotes to find exactly those, in that order: "
+                       "\"solar panel\". Best matches first. The box on the right says how close "
+                       "together the words must be.")
         self.count = tk.StringVar()
         ttk.Label(top, textvariable=self.count, style="Muted.TLabel").pack(side="right")
+        self.where = tk.StringVar(value=next(iter(WHERE)))
+        where_box = self._combo(top, self.where, 24, list(WHERE), self.run)
+        Tooltip(where_box, "For a search of two or more words. Close together: within about a sentence "
+                           "of each other, or in the title or channel. Anywhere: each word anywhere in "
+                           "the video's text, so long transcripts match often.")
 
         # filters
         self.channel = tk.StringVar(value=ALL_CHANNELS)
@@ -117,7 +136,7 @@ class LibraryWindow:
         row1 = ttk.Frame(frame)
         row1.grid(row=1, column=0, sticky="ew", pady=(0, SPACE.xs))
         self.channel_box = self._combo(row1, self.channel, 26)
-        self.site_box = self._combo(row1, self.site, 10, [ALL_SITES, "YouTube", "Rumble"])
+        self._combo(row1, self.site, 10, [ALL_SITES, "YouTube", "Rumble"])
         self.style_box = self._combo(row1, self.style, 18)
         self._combo(row1, self.length, 16, list(LENGTHS))
         missing_box = ttk.Checkbutton(row1, text="Missing notes only", variable=self.only_missing,
@@ -149,15 +168,18 @@ class LibraryWindow:
         tree = self.tree = ttk.Treeview(table, columns=[c for c in COLUMNS if c != "#0"], selectmode="browse")
         for col, (heading, width, stretch, _key) in COLUMNS.items():
             tree.heading(col, text=heading, anchor="w", command=lambda c=col: self.sort_by(c))
-            tree.column(col, width=width, stretch=stretch, minwidth=50)
+            tree.column(col, width=round(width * scale), stretch=stretch, minwidth=round(50 * scale))
         tree.grid(row=0, column=0, sticky="nsew")
         bar = ttk.Scrollbar(table, orient="vertical", command=tree.yview)
         bar.grid(row=0, column=1, sticky="ns")
-        tree.configure(yscrollcommand=bar.set)
+        across = ttk.Scrollbar(table, orient="horizontal", command=tree.xview)
+        across.grid(row=1, column=0, sticky="ew")
+        tree.configure(yscrollcommand=bar.set, xscrollcommand=across.set)
 
         self.detail = tk.StringVar()
-        ttk.Label(frame, textvariable=self.detail, style="Muted.TLabel", wraplength=1100,
-                  justify="left").grid(row=4, column=0, sticky="ew", pady=(SPACE.sm, 0))
+        detail = ttk.Label(frame, textvariable=self.detail, style="Muted.TLabel", justify="left")
+        detail.grid(row=4, column=0, sticky="ew", pady=(SPACE.sm, 0))
+        detail.bind("<Configure>", lambda e: detail.configure(wraplength=max(50, e.width - 4)))
 
         # buttons
         buttons = ttk.Frame(frame)
@@ -187,22 +209,28 @@ class LibraryWindow:
                 self.menu.add_command(label=label, command=command)
             else:
                 self.menu.add_separator()
+        self.heading_menu = tk.Menu(win, tearoff=0)   # right-click on a heading
+        self.heading_menu.add_command(label="Fit Column to Contents",
+                                      command=lambda: self.fit_columns(self.heading_column))
+        self.heading_menu.add_command(label="Fit All Columns", command=lambda: self.fit_columns(*COLUMNS))
+        self.heading_column = "#0"
 
         self.query.trace_add("write", lambda *_: self.schedule())
         tree.bind("<<TreeviewSelect>>", lambda _e: self.show_detail())
-        tree.bind("<Double-1>", lambda _e: self.open_selected())
+        tree.bind("<Button-1>", self.on_press)
+        tree.bind("<Double-1>", self.on_double_click)
         tree.bind("<Return>", lambda _e: self.open_selected())
         tree.bind("<Delete>", lambda _e: self.remove())
         osc.bind_context_menu(tree, self.popup)
-        entry.bind("<Return>", lambda _e: self.open_selected())
+        entry.bind("<Return>", lambda _e: self.open_found())
         entry.bind("<Down>", lambda _e: self.focus_results())
         self.refresh()
         entry.focus_set()
 
-    def _combo(self, parent, var, width, values=()):
+    def _combo(self, parent, var, width, values=(), command=None):
         box = ttk.Combobox(parent, textvariable=var, state="readonly", width=width, values=list(values))
         box.pack(side="left", padx=(0, SPACE.sm))
-        box.bind("<<ComboboxSelected>>", lambda _e: self.show())
+        box.bind("<<ComboboxSelected>>", lambda _e: (command or self.show)())
         return box
 
     # ----- the window as a whole -----
@@ -246,7 +274,7 @@ class LibraryWindow:
         self.search_error = ""
         if re.search(r"\w", text):
             try:
-                found = library.search(text, limit=None)
+                found = library.search(text, limit=None, where=WHERE[self.where.get()])
             except (sqlite3.Error, OSError) as e:
                 self.search_error = f"The library couldn't be searched: {e}"
                 found = []
@@ -322,6 +350,54 @@ class LibraryWindow:
         self.sort = None
         self.show()
 
+    # ----- the width of the columns -----
+    def free_widths(self):
+        """From the first time you change a column's width, each column keeps its own, and the
+        table scrolls sideways if they don't fit. Until then Title takes the room that's left;
+        after, that would shrink Title whenever another column got wider."""
+        if self.tree.column("#0", "stretch"):
+            self.tree.column("#0", stretch=False)
+
+    def on_press(self, event):
+        if self.tree.identify_region(event.x, event.y) == "separator":
+            self.free_widths()   # then Tk's own dragging starts
+
+    def on_double_click(self, event):
+        """A row: open it. The right edge of a heading: fit that column to its contents. A
+        heading itself: nothing more here (Tk sorts again, as for any second click)."""
+        region = self.tree.identify_region(event.x, event.y)
+        if region == "separator":
+            self.fit_columns(self.tree.identify_column(event.x))
+            return "break"   # or Tk would start dragging the edge
+        if region in ("tree", "cell"):
+            self.open_selected()
+        return None
+
+    def fit_columns(self, *columns):
+        """Make each column as wide as its heading and the longest text in the list, whichever
+        is wider. A column is given by its name, or as Tk numbers it ("#0", "#1"...)."""
+        self.free_widths()
+        tree, style = self.tree, ttk.Style(self.win)
+        names = list(COLUMNS)
+
+        def font(name):
+            return tkfont.nametofont(str(style.lookup(name, "font") or "TkDefaultFont"))
+
+        text, head = font("Treeview"), font("Treeview.Heading")
+        room = round(16 * theme.text_scale())   # the space around the text
+        rows = tree.get_children()
+        for column in columns:
+            name = names[int(column[1:])] if column.startswith("#") else column
+            # with room for the sort arrow, so that sorting later doesn't cut the heading off
+            widest = head.measure(COLUMNS[name][0] + " ▼")
+            for row in rows:
+                value = tree.item(row, "text") if name == "#0" else tree.set(row, name)
+                widest = max(widest, text.measure(value))
+            indent = 0
+            if name == "#0":   # the first column's text starts further in (Tk's room for a tree's arrows)
+                indent = round(24 * theme.text_scale())
+            tree.column(name, width=widest + room + indent)
+
     # ----- the selected video -----
     def selected(self):
         try:
@@ -340,8 +416,14 @@ class LibraryWindow:
             return
         e = self.selected()
         if not e:
-            self.detail.set("Nothing matches. Clear the filters or change the search." if self.entries
-                            else "Your library is empty. Export a note, or click Rescan Folder.")
+            if not self.entries:
+                self.detail.set("Your library is empty. Export a note, or click Rescan Folder.")
+            elif (self.hits is not None and WHERE[self.where.get()] != "anywhere"
+                  and len(library.search_terms(self.query.get())) > 1):
+                self.detail.set("Nothing matches. Clear the filters, change the search, or choose "
+                                "Words anywhere next to it.")
+            else:
+                self.detail.set("Nothing matches. Clear the filters or change the search.")
             return
         missing = self.missing.get(e.key)
         if missing:
@@ -358,6 +440,10 @@ class LibraryWindow:
             self.tree.focus(self.tree.selection()[0])
 
     def popup(self, event):
+        if self.tree.identify_region(event.x, event.y) in ("heading", "separator"):
+            self.heading_column = self.tree.identify_column(event.x)
+            self.heading_menu.tk_popup(event.x_root, event.y_root)
+            return
         row = self.tree.identify_row(event.y)
         if row:
             self.tree.selection_set(row)
@@ -370,6 +456,14 @@ class LibraryWindow:
             if path and os.path.isfile(path):
                 return path
         return None
+
+    def open_found(self):
+        """Enter in the search box: if a search is still waiting, do it first, so what opens is a
+        match and not the video selected before (0.89)."""
+        if self.job:
+            self.win.after_cancel(self.job)
+            self.run()
+        self.open_selected()
 
     def open_selected(self):
         e = self.selected()

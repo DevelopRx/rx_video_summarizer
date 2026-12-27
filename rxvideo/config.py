@@ -21,11 +21,12 @@ USER_AGENT = f"Mozilla/5.0 (compatible; RxVideoSummarizer/{VERSION}; +https://gi
 DEFAULT_API_KEY = "local"   # local servers accept any key unless started with one
 DEFAULT_MODEL = "auto"      # "auto" uses the model the server has loaded; or type an exact model ID
 CAPTION_LANG = "en"         # preferred caption language
-LANGUAGE = "English"        # language of the summaries and answers
+LANGUAGE = "English"        # language of the summaries and answers (without Translate in Settings,
+                            # a video in another language gets them in its own: 0.90)
 TEMPERATURE = 0.3
 REGEN_TEMPERATURE = 0.6     # a little more variety when you click Regenerate
 REQUEST_TIMEOUT = 900       # seconds to wait for the AI server
-TRANSLATE_WITH_AI = True    # if YouTube has no English translation, translate the transcript with the AI
+TRANSLATE_WITH_AI = True    # with Translate checked in Settings: if YouTube has no English translation, use the AI
 
 # How much transcript goes into one request. It is worked out from the model's
 # context length (detected automatically, or set in the Context box):

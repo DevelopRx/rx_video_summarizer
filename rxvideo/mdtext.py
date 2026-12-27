@@ -48,6 +48,42 @@ _ADDRESS = re.compile(r"[ \t]*<?[ \t]*([^\s)>]*)")
 # A link reference, [name]: address, at the start of a line
 _LINK_REFERENCE = re.compile(r"^( {0,3})\[((?:\\.|[^\[\]\\\n])+)\]:[ \t]*<?([^\s>]*)", re.M)
 
+# ***bold italic***, **bold** and *italic* in a line (0.81). A single star counts only at the edge
+# of a word, so "2 * 3 * 4" and "a*b*c" stay as they are.
+_EMPHASIS = re.compile(r"(?<![\w*\\])\*\*\*(?![\s*])[^*\n]+(?<!\s)\*\*\*(?![\w*])"
+                      r"|\*\*[^*\n]+\*\*"
+                      r"|(?<![\w*\\])\*(?![\s*])[^*\n]*(?<!\s)\*(?![\w*])")
+
+
+def _without_code_stars(line):
+    """The line with the stars inside `code` replaced (by \\0), every place staying the same."""
+    for start, end in code_spans(line):
+        line = line[:start] + line[start:end].replace("*", "\0") + line[end:]
+    return line
+
+
+def emphasis(line):
+    """The bold and italic words of a line: [(start, end, stars)], the stars included; 1 star is
+    italic, 2 bold, 3 both. Stars inside `code`, such as `*.txt`, are just stars (0.82)."""
+    return [(*m.span(), next(n for n in (3, 2, 1) if m.group().startswith("*" * n)))
+            for m in _EMPHASIS.finditer(_without_code_stars(line))]
+
+
+def without_bold_marks(line):
+    """The line without its ** marks, except those inside `code`."""
+    if "**" not in line:
+        return line
+    return _without_code_stars(line).replace("**", "").replace("\0", "*")
+
+
+def whole_characters(text):
+    """text with every emoji in one piece. A server can send one as two halves (surrogates),
+    which can't be saved: two halves are joined, and a half on its own becomes a question mark."""
+    if not re.search("[\ud800-\udfff]", text or ""):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 # A code fence: up to 3 spaces, then ``` or ~~~ (or longer), then an optional info string
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -82,11 +118,6 @@ class CodeFences:
             self.open = (m.group(1)[0], len(m.group(1)))
             return True
         return False
-
-
-def is_fence(line):
-    """True if the line opens a code block (on its own, outside any block)."""
-    return CodeFences().feed(line)
 
 
 def code_spans(line):

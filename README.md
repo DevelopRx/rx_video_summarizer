@@ -1,21 +1,23 @@
 # Rx Video Summarizer
 
-| Light                                                 | Dark                                                |
-| ----------------------------------------------------- | --------------------------------------------------- |
-| ![The window in light mode](_images/window-light.png) | ![The window in dark mode](_images/window-dark.png) |
+| Light                                                                                              | Dark                                                                                                   |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| ![The Summary tab in light mode: chapters and key points with clickable times](_images/window-light.png) | ![The Summary tab in dark mode: the video's title, details and thumbnail](_images/window-dark.png) |
+
+*The pictures on this page show version 0.90 on Windows 11, with made-up demo videos.*
 
 **Rx Video Summarizer** is a desktop tool that summarizes a video from its link and saves the result as a structured Markdown note. It works with YouTube and Rumble. It's tested on Windows 11 and on Linux (Ubuntu 24.04, under WSL on Windows 11). It should also run on macOS, but hasn't been tested there yet.
 
 It fetches the captions the site already provides, creator-authored when available and auto-generated otherwise, and summarizes that text with the AI you choose. No audio download, no speech-to-text step. You can use local models through Strata, Ollama and LM Studio; cloud services such as Gemini, Groq, and OpenRouter; or any OpenAI-compatible server.
 
-Styles cover key points, short summaries, detailed notes, key moments, the list a title promises ("11 Ways to Peel a Banana"), and your own instructions. Long transcripts are split to fit your model's context, so nothing is silently dropped. Timestamps open the video at that moment, Ask video answers questions from the transcript, and export is one clean Markdown note — with the transcript, Q&A and YAML properties if you want them.
+Styles cover key points, short summaries, detailed notes, key moments, the list a title promises ("11 Ways to Peel a Banana"), and your own instructions. Long transcripts are split to fit your model's context, so nothing is silently dropped. Timestamps open the video at that moment, Ask video answers questions from the transcript, and export is one clean Markdown note with YAML properties, plus the show notes and Q&A if you want them. The transcript is saved in its own file next to it.
 
 Full featured, with no account and no subscription, and no usage limits when you use a local model.
 
 ![Python 3.11+](_images/badge-python.svg)
 ![Tested on Windows and Linux](_images/badge-tested.svg)
 ![macOS: untested](_images/badge-macos.svg)
-![Version 0.73](_images/badge-version.svg)
+![Version 0.90](_images/badge-version.svg)
 ![License: MIT](_images/badge-license.svg)
 
 ---
@@ -23,18 +25,19 @@ Full featured, with no account and no subscription, and no usage limits when you
 ## Features
 
 - **YouTube and Rumble.** Paste a link from either site (other sites are refused with a message). The app uses the captions the site already has — creator captions when they exist, otherwise auto-generated — and handles AI-dubbed YouTube videos, so you get the spoken language, not a dub track.
-- **Clean links.** **Paste** drops the tracking, playlist and start-time extras sites add, and a link to a different video clears the tabs for a fresh start.
+- **Clean links.** **Paste** drops the tracking, playlist and start-time extras sites add, and a link to a different video clears the tabs for a fresh start. **Clear** empties the link box and the tabs.
 - **Any AI you like.** Strata, LM Studio and Ollama on your PC; Gemini, Groq and OpenRouter in the cloud (all with free tiers); or any OpenAI-compatible server.
 - **Live summaries.** The summary appears as it's written; **Stop** (Esc) ends it at any point, and **Regenerate** rewrites it from the same transcript.
+- **Edit the summary.** **Edit summary** turns the Summary tab into a simple editor for the summary and the show notes: bold, italic, headings, bullets, undo. See [Editing a summary](#editing-a-summary).
 - **Summary styles.** Five built-in styles plus your own, all sharing one layout (see [Summary styles](#summary-styles)).
 - **Clickable timestamps.** Times like `12:34` in the summary, the transcript and the answers open the video at that moment, and become links in the exported note.
-- **Ask video.** Questions answered from the transcript, with follow-ups that remember the earlier ones.
-- **Transcript tab.** The full transcript in timestamped paragraphs, the creator's chapters as headings, and Find (Ctrl+F).
+- **Ask video.** Questions answered from the transcript, with follow-ups that remember the earlier ones. **Edit Q&A** lets you change them.
+- **Transcript tab.** The title, date, views, channel, day it was summarized and link, then the full transcript in timestamped paragraphs, the creator's chapters as headings, and Find (Ctrl+F).
 - **Show notes.** The video's whole description under the summary, its links clickable, and in the note if you like: delete what you don't want there. The app also reads it for chapters and for a few lines that help the AI get names right, leaving the ads out of what the AI sees. The view count is shown with the date, and the day the summary was written under it. See [Show notes](#show-notes).
-- **Any language.** Non-English videos are summarized in English; the transcript is translated by YouTube when it can, otherwise by the AI.
+- **Any language.** A video is summarized in its own language, or in English if you check **Translate** in Settings. Then the transcript is translated too, by YouTube when it can, otherwise by the AI.
 - **Long videos.** The app finds out how much text your model can read at once and splits long transcripts to fit, so nothing is silently cut off.
-- **Your library.** Every video you export is kept in a library on your PC — transcript, summaries as you exported them, questions — and reopens from **Recent Videos** or the **Library** window (Ctrl+K: search, filter, sort) with no new download and no AI. It can always be rebuilt from your notes folder. See [Your library](#your-library).
-- **Markdown notes and PDFs.** One click exports the note, optionally with YAML properties, the full transcript and your Q&A. **Also save PDF** adds a PDF with bookmarks, and **Copy** puts the same content on the clipboard. A short sound plays when a note is saved.
+- **Your library.** Every video you export is kept in a library on your PC — transcript, summaries as you exported them, questions — and reopens from **Recent Videos** or the **Library** window (the **Library** button or Ctrl+K: [search](#searching-the-library), filter, sort) with no new download and no AI. It can always be rebuilt from your notes folder. See [Your library](#your-library).
+- **Markdown notes and PDFs.** One click exports the note with its YAML properties, plus the show notes and your Q&A if you want them, and saves the full transcript in its own file. **Also save PDF** adds a PDF with bookmarks, and **Copy** puts the note on the clipboard. A short sound plays when a note is saved.
 - **Easy to read.** Light, Dark or System appearance, Ctrl+plus/minus text zoom, larger buttons, and a short explanation when you hover over a control.
 - **Menus and shortcuts.** Every command is in the menu bar (see [Menus](#menus)).
 - **One window.** Starting the program while it's already open brings the open window to the front.
@@ -42,16 +45,23 @@ Full featured, with no account and no subscription, and no usage limits when you
 
 ## Quick start
 
+### On Windows, with the portable zip
+
+Python and the packages are included. Download `Rx Video Summarizer 0.90 portable.zip` from the [Releases page](https://github.com/DevelopRx/rx_video_summarizer/releases) (GitHub shows dots instead of the spaces in its name).
+
+1. Right-click the zip, choose **Properties**, check **Unblock** and click **OK**. If there's no **Unblock** box, skip this step.
+2. Unzip it to a normal folder, such as Documents, and run `Rx Video Summarizer.exe` in the `Rx Video Summarizer` folder.
+3. If a blue window says "Windows protected your PC", click **More info**, then **Run anyway** (see [Windows protected your PC](#windows-protected-your-pc)).
+4. Go on from step 5 below.
+
+### From the source code
+
 1. Install [Python](https://www.python.org/downloads/) 3.11 or newer (current yt-dlp needs it), including **tcl/tk**, which is checked by default in the Windows installer.
 2. In the program's folder, install the packages:
    ```
    python -m pip install -U -r requirements.txt
    ```
-3. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/), a free JavaScript runtime that YouTube now needs (see [Requirements](#requirements)):
-   ```
-   winget install DenoLand.Deno
-   ```
-   Then close and reopen PyCharm, or the window you start the app from, so it finds Deno.
+3. On macOS or Linux, also install [Deno](https://docs.deno.com/runtime/getting_started/installation/), a free JavaScript runtime that YouTube needs for some videos (see [Requirements](#requirements)). On Windows the app comes with one.
 4. Run the app:
    ```
    python rx_video_summarizer.py
@@ -73,7 +83,7 @@ It checks the program's files and service presets, the `app_data` folder, Python
 | Package                                                      | Needed?                          | What it's for                                                |
 | ------------------------------------------------------------ | -------------------------------- | ------------------------------------------------------------ |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2025.11.12 or newer | Required                         | Downloads the captions and video details. The app tells you if yours is too old. `[default]` adds the helper packages yt-dlp recommends for YouTube. |
-| [Deno](https://deno.com) (or Node.js 22 or newer)            | Needed for YouTube               | YouTube makes yt-dlp solve a JavaScript check before it gives out captions. Without a JavaScript runtime, many videos come back with no captions. The app warns at startup if it can't find one. |
+| A JavaScript runtime                                         | For some YouTube videos          | YouTube can make yt-dlp solve a JavaScript check before it gives out captions. Most videos don't need it, so the app tries without it first, and tries again with it only when no captions come back. On Windows the app comes with [QuickJS](https://github.com/quickjs-ng/quickjs) for this, which takes about 16 seconds; if the PC has [Deno](https://deno.com) or Node.js 22 or newer, yt-dlp uses that instead (about 3 seconds). On macOS and Linux, install Deno. |
 | [curl_cffi](https://github.com/lexiforest/curl_cffi)         | Needed for Rumble                | Rumble only lets in programs that connect like a web browser. The `curl-cffi` part of `requirements.txt` adds it. |
 | [Pillow](https://python-pillow.org)                          | Thumbnail                        | Shows the thumbnail and saves it with the note               |
 | [fpdf2](https://py-pdf.github.io/fpdf2/)                     | Also save PDF                    | Makes the PDF. Pure Python, so it installs the same way on every system. |
@@ -118,7 +128,9 @@ Most of the testing was done with Strata.
 - **Free models have daily limits.** If you reach one, try again later, or buy credits to raise it.
 - **Some free models can't write summaries.** If you pick one, the app tells you; pick another or go back to `auto`.
 
-**Custom servers.** **Custom** works with any server that speaks the OpenAI chat API (`/v1/chat/completions` and `/v1/models`): another program on your PC, a server on another computer, or a cloud service. Start the server and load a model, pick **Custom**, type the address into **Server** ending in `/v1`, paste an API key if the server needs one, and click **Test connection**.
+### Custom servers
+
+**Custom** works with any server that speaks the OpenAI chat API (`/v1/chat/completions` and `/v1/models`): another program on your PC, a server on another computer, or a cloud service. Start the server and load a model, pick **Custom**, type the address into **Server** ending in `/v1`, paste an API key if the server needs one, and click **Test connection**.
 
 **Claude (needs a paid API key).** Claude works as a Custom server through Anthropic's OpenAI-compatible API. Create an API key in the [Claude Console](https://platform.claude.com/keys/api-keys) — it needs prepaid API credits; a Claude Pro/Max plan doesn't cover it. Pick **Custom**, type `https://api.anthropic.com/v1` into **Server**, paste the key into **API key**, and type a Claude model name into **Model**, for example `claude-sonnet-5-5`, `claude-haiku-5-5` (cheapest) or `claude-opus-5-5`. If **Test connection** doesn't list the models, type the name yourself; leave **Model** on a name you chose, because `auto` would take whichever model Anthropic lists first. Leave **Context** on `auto`: the app reads each model's context length from Anthropic's model list, so long videos go in one request. Newer Claude models refuse the app's temperature setting; the app notices and sends the request again without it. (Anthropic's terms don't let other programs use a Claude Pro/Max plan, which is why the app no longer offers Claude Code.)
 
@@ -150,8 +162,11 @@ The app works in three steps: set up once, summarize, then save. Everything is r
 
 Open Settings with **Show settings** (or Ctrl+,), then:
 
+![The Settings card, open above the Summary tab](_images/settings.png)
+
 - Choose your **service** (local or cloud), server, and API key, and press **Test connection** to confirm it works.
 - Choose the **Model** and the **Output folder** for your notes. Check **Also save PDF** if you want each note saved as a PDF too.
+- Check **Translate videos in other languages into English** if you want their summaries, note names, answers and transcripts in English (0.90: off unless you check it, and then all of it is in the video's language). For the transcript, YouTube's translation is used when there is one; otherwise the AI translates it after the summary, which takes longer. For a video you already have, check it and click **Regenerate** (the AI translates) or **Summarize** (YouTube's translation first). Translations you already have are kept when it's off.
 - Set **Appearance**, **Text size**, and, if needed, **Larger buttons and labels**.
 
 Two advanced settings, best left alone:
@@ -165,15 +180,47 @@ Then press **Hide settings**. The service and model stay visible next to the Sum
 
 ### 2. Summarize a video
 
-1. Paste a YouTube or Rumble link into **Video link** (the **Paste** button, or Ctrl+Shift+V) and press **Summarize** (Ctrl+Enter). Press **Stop** or Esc to cancel. The app downloads the captions and writes the summary in the chosen style; the bar in the status bar shows how far it has got. A video in your library uses its kept transcript instead of downloading again.
-2. Read the result on the **Summary** tab. Click any underlined time, chapter heading, or the thumbnail to open the video at that point. Use **Find** (Ctrl+F) on the Transcript tab to search the text. The Summary, Transcript and Ask video tabs are for reading: you can select and copy text, but not change it. To edit a summary, export it and use **Open Note** to edit the note in your Markdown program.
-3. Ask questions on the **Ask video** tab (Ctrl+3). Press Enter to ask; follow-ups remember the earlier questions. **Clear questions** starts over.
+1. Paste a YouTube or Rumble link into **Video link** (the **Paste** button, or Ctrl+Shift+V) and press **Summarize** (Ctrl+Enter). Press **Stop** or Esc to cancel. The app downloads the captions and writes the summary in the chosen style; the bar in the status bar shows how far it has got. Summarize always downloads the transcript again, also for a video you already have; **Regenerate** uses the transcript that's here. If the download fails or you stop it, the transcript and summary you had come back.
+2. Read the result on the **Summary** tab. Click any underlined time, chapter heading, or the thumbnail to open the video at that point. Use **Find** (Ctrl+F) on the Transcript tab to search the text. The Summary, Transcript and Ask video tabs are for reading: you can select and copy text, but not change it. Right-click a link and choose **Copy Link** to copy its address. To change the summary, click **Edit summary** (see [Editing a summary](#editing-a-summary)).
+3. Ask questions on the **Ask video** tab (Ctrl+3). Press Enter to ask; follow-ups remember the earlier questions. **Edit Q&A** changes them (see [Editing the questions and answers](#editing-the-questions-and-answers)), and **Clear questions** starts over (it asks first if some aren't exported).
+
+   ![The Ask video tab: a question, its answer with a clickable time, and a follow-up](_images/ask-video.png)
 
 Getting the summary you want:
 
-- **Style** — pick any style; **Regenerate** (Ctrl+R) rewrites the summary from the same transcript. Styles with a ✓ already have a summary for this video — picking one shows it instantly, with no AI.
-- **Edit styles...** — add your own styles: a name, instructions for the AI, and a file-name ending (any but `transcript`, which is the transcript file's: a style called Transcript gets `transcript-2`). **Ctrl+S** saves the style.
-- **Recent** — reopens a video you exported before, with its transcript, summaries, and questions. No download, no AI. **Library...** (Ctrl+K) finds any of them.
+- **Style** — pick any style; **Regenerate** (Ctrl+R) writes the summary from the transcript already here, with no download (unless there is none, as for some old notes). To get another style without a download, pick it and click **Regenerate**. Styles with a ✓ already have a summary for this video — picking one shows it instantly, with no AI.
+- **Edit styles...** (the last line of the **Style** list, or the Edit menu) — add your own styles: a name, instructions for the AI, and a file-name ending (any but `transcript`, which is the transcript file's: a style called Transcript gets `transcript-2`). **Ctrl+S** saves the style.
+- **Recent** — reopens a video you exported before, with its transcript, summaries, and questions. No download, no AI.
+- **Library** (Ctrl+K) — finds any video you exported: search, filter and sort them all.
+- **Clear** — empties the link box and the three tabs. It asks first if that would lose a summary or changes you haven't exported. Your notes and your library stay as they are.
+
+### Editing a summary
+
+Click **Edit summary** (Ctrl+E), next to **Regenerate**. The Summary tab becomes an editor for the summary's Markdown: `## ` starts a heading, `**two stars**` make bold, `*one star*` makes italic, `- ` starts a bullet, and `[12:34]` is a time that becomes clickable again when you're done. The marks stay visible while you edit.
+
+![Edit summary: the summary and the show notes in the editor, with its toolbar](_images/edit-summary.png)
+
+| Button | What it does |
+|--------|--------------|
+| **B** Bold (Ctrl+B) | The selected words, or the word at the cursor, bold; again: plain |
+| ***I*** Italic (Ctrl+I) | The same, in italic. Words can be both |
+| **H** Heading | The line becomes a heading; again: plain |
+| **Bulleted list** (dots and lines) | The selected lines become bullets; again: plain. In a bullet, Enter starts the next one, Enter in an empty one ends the list, and Tab / Shift+Tab move it in and out |
+| **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y) arrows | One step back or forward |
+| **Done** (Ctrl+Enter) | Keeps your changes and goes back to reading |
+| **Cancel** | Drops them (it asks first) |
+
+- **Export Markdown saves your edits** in the note and your library. Until then they're kept only while the program is open. Copy and Export also work while you're editing: they include what you've typed.
+- **Your edits aren't replaced without asking.** If you edited a summary and haven't exported it, the program asks before **Summarize** or **Regenerate** writes a new one over it, and before you go on to another video.
+- **The show notes** are in the editor too, under `## Show notes`, if **Show notes** is checked next to Include. Take out the ads, add your own headings, or delete them all. You can rename the heading too: what's under it stays the show notes. They belong to the video, so all its styles use your version the next time each is exported, and a new download keeps it. The transcript file always keeps the creator's whole description, and your version at its end, so a rebuild finds it even if you export with **Show notes** unchecked. **Edit > Restore Original Show Notes...** brings the description back.
+- The title, date, link and thumbnail aren't in the editor. The creator's chapters are: change or delete them if you like.
+- There's no underline: Markdown, the format of the notes, doesn't have one.
+
+### Editing the questions and answers
+
+Click **Edit Q&A** on the Ask video tab (or press Ctrl+E there). It works like the summary's editor, with the same buttons. Each question is a line of its own, `**Q: like this**`, with its answer under it. Change either, delete the ones you don't want, or add your own. Text above the first question is kept under the question *My notes*.
+
+**Export Markdown** saves them in the note and your library if **Q&A** is checked. Follow-up questions use the answers as you left them.
 
 ### 3. Save the note
 
@@ -182,7 +229,7 @@ The **Note name** is suggested by the AI and used for the folder and file names 
 - **Copy** puts the note on the clipboard (Ctrl+Shift+C).
 - **Export Markdown** (Ctrl+S) saves the note and the video's transcript file to your output folder, adds the video to your library — and saves a PDF next to the note if you checked **Also save PDF** (see [PDF copies](#pdf-copies)).
 
-Only exported videos are kept. If you close the program with a summary you haven't exported, it asks first.
+Only exported videos are kept. If you close the program with a summary, or questions and answers, you haven't exported, it asks first.
 - **Open folder** takes you straight to the exported files.
 
 Hover over most controls for a short explanation. In error messages, click a link or command to copy it.
@@ -194,10 +241,11 @@ Everything in this guide is also available from the menu bar: **File**, **Edit**
 Other keys worth knowing:
 
 - **Enter** in the link box summarizes; **Esc** stops. **Ctrl+L** jumps to the link box.
+- **Ctrl+E** edits the summary (on the Ask video tab: the questions and answers), **Ctrl+R** regenerates it.
 - **Ctrl+1/2/3** switch to the Summary, Transcript and Ask video tabs; **Ctrl+plus/minus** and **Ctrl+mouse wheel** change text size.
 - **Enter** / **Shift+Enter** in the Find box move between matches.
 - **Right-click** (or Ctrl-click on macOS) in any text box for Cut, Copy, Paste, Select All.
-- In dialogs, **Enter** chooses the focused (safe) button and **Esc** cancels. Buttons say what they do (**Replace note**, **Delete 3 videos**), action first on Windows, last on macOS and Linux.
+- In dialogs, **Enter** chooses the focused button (at first the safe one, where something could be lost) and **Esc** cancels. Buttons say what they do (**Replace note**, **Delete 3 videos**), action first on Windows, last on macOS and Linux.
 
 ## Summary styles
 
@@ -217,19 +265,19 @@ The app tidies the AI's answer before showing it: ranges such as `3:10 - 4:20` a
 | **Key Moments**     | The 6-12 most important moments, in the order they happen, each with its time. |
 | **List from Title** | The list the title promises, in the video's order, each item with its time, name and a short description. Numbered when the video counts, ranks or steps through the items; bullets otherwise. If the video covers a different number than the title says, a line at the end says so. |
 
-**Chapters:** when the video has the creator's chapters, every style except Detailed Notes shows them at the top, before the summary. When the site gives none (Rumble never does), the app looks for them in the description (see [Show notes](#show-notes)).
+**Chapters:** when the video has the creator's chapters, every style except Detailed Notes shows them at the top, before the summary. The show notes under the summary then leave out their own list of the same chapters (0.88), but only if the summary has all of them (0.89). When the site gives none (Rumble never does), the app looks for them in the description (see [Show notes](#show-notes)).
 
 ## Show notes
 
 A video's description (its "show notes") often has chapters, links to the papers, tools and articles it mentions, and a line or two on what it covers, mixed in with ads.
 
-**In the note, it's all or nothing.** The Summary tab shows the whole description under **Show notes**, below the summary, its links clickable. With **Show notes** checked (next to Transcript and Q&A), Copy, Export Markdown and the PDF add all of it as a `## Show Notes` section after the summary, line for line; untick it to leave it out. Nothing is filtered: no set of rules tells every ad from every source, and a line you don't want is quicker to delete in the note than a missing one is to find. (0.60 kept only the links it judged useful; 0.61 keeps everything.)
+**In the note, it's all or nothing.** The Summary tab shows the whole description under **Show notes**, below the summary, its links clickable. With **Show notes** checked (next to Q&A), Copy, Export Markdown and the PDF add all of it as a `## Show Notes` section after the summary, line for line; untick it to leave it out. One thing is left out: a list of the chapters, with its heading, when the summary has all of them at the top (0.88). The transcript file keeps the whole description, and show notes you edited stay as you left them. Nothing else is filtered: no set of rules tells every ad from every source, and a line you don't want is quicker to delete (with [Edit summary](#editing-a-summary)) than a missing one is to find. (0.60 kept only the links it judged useful; 0.61 keeps everything.)
 
 **For the summary, it's sorted.** The app reads the description with fixed rules, not the AI, so it takes no time and gives the same result every time:
 
 | Part of the description | What the app does with it |
 | ----------------------- | ------------------------- |
-| **Chapters** (`0:00 Intro`, `(5:40) Results`, `Results - 12:34`) | Used as the video's chapters when the site gives none: three or more, in order, within the video's length. They head the summary and the transcript like the creator's own. |
+| **Chapters** (`0:00 Intro`, `(5:40) Results`, `Results - 12:34`) | Used as the video's chapters when the site gives none: three or more, in order, within the video's length. They head the summary and the transcript like the creator's own, and aren't repeated in the show notes. |
 | **Links** to sources, papers, tools and other sites | Given to **Ask video**, each named from the text on its line (or the line above), up to 20, without the shop, social and affiliate links. |
 | **The creator's own words** (what the video covers, who's in it) | Given to the AI with the transcript, up to 1,000 characters, so it spells names right and knows the context. The summary still comes only from the transcript. |
 | **The view count** | Shown with the date under the title, and as `views:` in the note properties. It's the count when the video was downloaded. |
@@ -282,9 +330,9 @@ tags:
 
 `id` is the video's ID: it ties a video's notes and transcript together, even if you rename them. The tag is `youtube` or `rumble`, depending on where the video is from. `summarized` is the day the summary was written (also shown under the title, as *Summarized November 28, 2026*); `created` is the day the note was copied or exported. `transcript` links to the transcript file (Obsidian shows it as a link).
 
-The note body is exactly what the Summary tab shows: the title, date, view count, the day it was summarized and the link, then the thumbnail, then the summary, with timestamps as links. With **Show notes** checked, the video's whole description follows; with **Q&A** checked, your questions and answers. The last line links to the transcript file.
+The note body is exactly what the Summary tab shows: the title, date, view count, the day it was summarized and the link, then the thumbnail, then the summary, with timestamps as links. With **Show notes** checked, the video's whole description follows; with **Q&A** checked, your questions and answers. The last line links to the transcript file. If the summary has a heading of its own such as `## Questions`, the note also gets the comment `<!-- end of summary -->` after it, which Markdown apps don't show: it tells a rebuild where the summary ends.
 
-**The transcript file**, `<video name> - transcript.md`, is written with the first note of a video and again only if it changes (an English translation added, say). It has its own properties (`id`, `url`, `channel`, `language`, `captions`: creator or auto-generated, `translated_by`), then the video's whole description, the chapters, and the transcript in timestamped paragraphs with the chapters as headings. For a translated video, the English translation comes first and the original after it. It holds everything about the video that the library needs besides the summaries, so a rebuild never depends on what was checked when a note was exported. The transcript is the creator's words: keep it for your own use.
+**The transcript file**, `<video name> - transcript.md`, is written with the first note of a video and again only if it changes (an English translation added, or a summary from another day, say). It has its own properties (`id`, `url`, `channel`, `language`, `captions`: creator or auto-generated, `translated_by`, `show_notes`: original or edited), then the same top lines as the note (title, date, views, channel, the day it was summarized and the link, without the image), the video's whole description, the chapters, and the transcript in timestamped paragraphs with the chapters as headings. Show notes you edited are its last section. For a translated video, the English translation comes first and the original after it. It holds everything about the video that the library needs besides the summaries, so a rebuild never depends on what was checked when a note was exported. The transcript is the creator's words: keep it for your own use.
 
 Captions and the AI's answers come from outside, so the note never lets them run or load anything:
 
@@ -307,42 +355,87 @@ If the PDF can't be saved (for example, because it's open in another program), t
 
 Every video you export is kept in a library on your PC (`app_data/library.db`, one SQLite file): its details, thumbnail, transcript and translation, description, each style's summary **as you exported it**, and the questions and answers if Q&A was checked. It matches your notes, and it can always be built again from them.
 
-- **Recent Videos** (the **Recent** button, or the Video menu) lists the 30 videos you opened or exported last. Pick one to see it: the style you exported last, with the other kept styles marked with a ✓ in the Style list. No download, no AI.
-- **The Library window** (Ctrl+K, **Library...** in the Video menu or at the bottom of Recent) lists every video in it, with its channel, site, published date, length, styles, and the days it was summarized and exported. See [The Library window](#the-library-window).
-- **Already in your library?** Pasting the link of a video you exported says so in the status line. **Summarize** then asks first, naming the styles you have and when you exported them: **Open from library** (no download, no AI), **Summarize again**, or **Cancel**. It goes by the video's link, not the note's name, so a video with a different AI-suggested name is still found. It doesn't ask for the video already on screen: picking another style for it and clicking Summarize is what you meant.
+- **Recent Videos** (the **Recent** button, or the Video menu) lists the 5 videos you opened or exported last; the Library window has all of them. Pick one to see it: the style you exported last, with the other kept styles marked with a ✓ in the Style list. No download, no AI.
+- **The Library window** (the **Library** button, Ctrl+K, **Library...** in the Video menu or at the bottom of Recent) lists every video in it, with its channel, site, published date, length, styles, and the days it was summarized and exported. See [The Library window](#the-library-window).
+- **Already in your library?** Pasting the link of a video you exported says so in the status line. **Summarize** then asks first, naming the styles you have and when you exported them: **Open from library** (no download, no AI), **Summarize again** (with a new download), or **Cancel**. It goes by the video's link, not the note's name, so a video with a different AI-suggested name is still found. It doesn't ask for the video already on screen: picking another style for it and clicking Summarize is what you meant.
 - **Remove from Library...** (Video menu, or in the Library window) takes a video out of the library. Your notes aren't touched.
-- **Only exported videos are kept.** A video you summarize but don't export is gone when you close the program, so it asks first if there is one. A new summary of an exported video replaces the kept one only when you export it.
+- **Only exported videos are kept.** A video you summarize but don't export is gone when you close the program, so it asks first if there is one, or if there are questions and answers that aren't in a note. A new summary of an exported video replaces the kept one only when you export it.
 
 ### The Library window
 
-- **Search** finds words in the title, channel, summaries, answers, transcript or description, best matches first, with the matching words shown under the list. Every word must be there; the start of a word is enough (`sol pan` finds *solar panels*).
+![The Library window, searching for "solar panels"](_images/library.png)
+
+- **Search** finds words anywhere in your videos, exact phrases in quotes too, best matches first. See [Searching the library](#searching-the-library).
 - **Filters:** channel, site (YouTube or Rumble), style, length, and the dates it was **published** and **summarized** (from and to: `2026`, `2026-03` or `2026-03-15`). **Clear filters** shows everything again. The count says how many of your videos are showing.
 - **Sort** by clicking a column heading; click again to reverse. Dates and lengths start with the newest and longest. Without a sort, search results come best match first, and the whole list most recently opened first.
-- **Open** (Enter or a double-click) shows the video in the main window, with no download and no AI. **Open Note** opens the note in your Markdown program, **Open Folder** its folder, **Watch Video** the video in your browser. Right-click a row for the same.
+- **Column widths:** drag the right edge of a column heading, or **double-click** it to fit the column to its longest text, as in a spreadsheet. Right-click a heading for **Fit Column to Contents** and **Fit All Columns**. If the columns are wider than the window, scroll sideways with the bar under the list.
+- **Open** (Enter or a double-click on a row) shows the video in the main window, with no download and no AI. **Open Note** opens the note in your Markdown program, **Open Folder** its folder, **Watch Video** the video in your browser. Right-click a row for the same.
 - **Moved or deleted notes** are marked ⚠, and the line under the list says which note isn't where it was exported. **Missing notes only** lists just those. **Rescan Folder** finds notes that were moved or renamed (by the video's link, not the name); **Remove from Library...** takes a video out.
 - **Rescan Folder** reads the output folder again and **adds** what the library doesn't have: new videos, new styles, and notes it lost track of. Unlike Rebuild, it never takes anything out, so videos from another folder stay. Nothing in the folder is changed.
 - **A new output folder:** when you change **Output folder** in Settings to a folder with notes your library doesn't have, the program offers to add them the same way.
 
-**Rebuild Library from Folder...** (File menu) reads every note in a folder and replaces the library with what they hold. A note you edited after exporting counts as edited. Only a note with a YouTube or Rumble video link is a video's note: other Markdown files in the folder (a shopping list, a reading list with web links) are left out and listed as not read. Nothing in the folder is changed. It reads notes from every version: the properties (from 0.70; often missing before), the header lines, the summary, the show notes, the questions, a transcript embedded in the note (up to 0.61) or the transcript file (from 0.70), and the thumbnail. Afterwards it says how many videos it found, which had no transcript (Regenerate downloads one), which notes were for the same video and style (the newest is used), and which files it couldn't read.
+### Searching the library
+
+Press Ctrl+K and type in the **Search** box; the list updates as you type. It searches each video's title, channel, summaries, your questions and their answers, transcript (and its English translation) and description.
+
+| Type | To find |
+|------|---------|
+| `solar` | Words that start with *solar*: *solar*, *solarium* |
+| `solar winter` | Videos with **both** words, in any order |
+| `sol pan` | The starts of words are enough: *solar panels* |
+| `"solar panel"` | Exactly those words, next to each other and in that order: not *solar panels* or *panel for solar* |
+| `"art"` | That whole word only: not *article* |
+| `"solar panel" winter` | The exact phrase and the other word |
+
+**The box next to the search** says where the words must be when you type more than one. A phrase in quotes counts as one word.
+
+| Choice | Finds videos where |
+|--------|--------------------|
+| **Words close together** (the default) | The words are within about a sentence of each other (at most 10 other words in between), or in the title or channel. Some in the title or channel and the rest close together in the text also counts. |
+| **Words in title or channel** | Every word is in the title or channel. The shortest list: use it when you remember the title. |
+| **Words anywhere** | Every word is somewhere in the video's text, however far apart. The longest list, as long transcripts contain most common words. |
+
+- **Capitals, accents and punctuation don't matter:** `cafe` finds *Café*, and `"lean rea"` finds *Lean-REA*.
+- **Words written as one are one word:** `"Lean REA"` doesn't find *LeanREA*; search for `LeanREA`.
+- **There are no search commands:** `OR`, `NOT`, `-` and `*` do nothing special. `OR` is searched for as a word.
+- **Best matches come first:** a word in the title counts most, then the channel, then the summaries and answers. Click a column heading to sort another way.
+- **Why a video matched:** select it, and the line under the list shows the text around the words, marked «like this». (For a video whose note is missing, the line says that instead.)
+- **Search and filters work together:** a video must match both. **Clear filters** keeps your search.
+- **Too many results?** Put words that belong together in quotes, or choose **Words in title or channel**. **Too few?** Choose **Words anywhere**, or type only the start of a word.
+- **From the keyboard:** Down goes from the search box to the list, and Enter opens the selected video.
+
+### Rebuilding the library
+
+**Rebuild Library from Folder...** (File menu) reads every note in a folder and replaces the library with what they hold. A note you edited after exporting counts as edited. Only a note with a YouTube or Rumble video link is a video's note: other Markdown files in the folder (a shopping list, a reading list with web links) are left out and listed as not read. Nothing in the folder is changed. It reads notes from every version: the properties (from 0.70; often missing before), the header lines, the summary, the show notes, the questions, a transcript embedded in the note (up to 0.61) or the transcript file (from 0.70), and the thumbnail. Afterwards it says how many videos it found, which had no transcript (Regenerate downloads one), which notes were for the same video and style (the newest is used), and which files it couldn't read. If a folder was copied and a video has two transcript files, the newest is used.
 
 **The first time 0.70 runs**, it builds the library this way from your output folder, in the background. It also uses the Recent videos kept by 0.61 and earlier in `app_data/recent_videos`, for the videos that have a note: they hold the transcript in both languages and the whole description. Videos there that you never exported are not brought in, so export any you want to keep **before** updating. After that, `recent_videos` isn't used; delete it when you're happy with the library.
 
 ## Building a Windows .exe
 
-Double-click `build_exe.bat` in the program's folder. It needs `rx_video_summarizer.py` and the `rxvideo` folder next to it, plus `RxVideoSummarizer.ico` for the icon. It installs or updates PyInstaller, yt-dlp (with curl-cffi, for Rumble), Pillow and fpdf2, then builds `Rx Video Summarizer.exe`, a single file that runs without Python, with the icon, service presets, sound and PDF font packed inside.
+Double-click `build_exe.bat` in the program's folder. It needs `rx_video_summarizer.py`, `build_helper.py` and the `rxvideo` folder next to it, plus `RxVideoSummarizer.ico` for the icon. It installs or updates PyInstaller, yt-dlp (with curl-cffi, for Rumble), Pillow and fpdf2, then builds `Rx Video Summarizer.exe`, a single file that runs without Python, with the icon, service presets, sound and PDF font packed inside.
+
+If you use the program in `dist` yourself, its `app_data` folder (your library, settings and styles) is there too. The script asks whether to delete it: press Enter to keep it, or type `Y` to start fresh. It never goes into the zip.
 
 In `dist` you get:
 
 |                                       | What it is                                                   |
 | ------------------------------------- | ------------------------------------------------------------ |
-| `Rx Video Summarizer\`                | The program's folder: the `.exe`, the `LICENSE`, this `README.md` (**Help > Read Me**, F1) and its `_images` |
-| `Rx Video Summarizer 0.73 portable.zip` | That folder, zipped, to hand out                             |
+| `Rx Video Summarizer\`                | The program's folder: the `.exe`, the `LICENSE` (this program's, then those of everything inside the `.exe`), this `README.md` (**Help > Read Me**, F1) and its `_images` |
+| `Rx Video Summarizer 0.90 portable.zip` | That folder and `READ ME FIRST.txt`, zipped, to hand out |
 
-**Using it:** unzip the zip anywhere you can write to, such as `D:\Apps` or a USB drive (not `C:\Program Files`), and run the `.exe` in the `Rx Video Summarizer` folder. The program creates its `app_data` folder next to itself (settings, styles, library, log), so everything lives in that one folder: to move it, move the folder; to remove it, delete the folder. Exported notes aren't affected. Don't run it from inside the zip without unzipping: Windows would run it from a temporary folder and its settings would be lost. To update, unzip the new version over the old folder; `app_data` is kept.
+**Using it:** unzip the zip anywhere you can write to, such as `D:\Apps` or a USB drive (not `C:\Program Files`), and run the `.exe` in the `Rx Video Summarizer` folder. The program creates its `app_data` folder next to itself (settings, styles, library, log), so everything lives in that one folder: to move it, move the folder; to remove it, delete the folder. Exported notes aren't affected. Don't run it from inside the zip without unzipping: Windows would run it from a temporary folder and its settings would be lost. To update, close the program and unzip the new version over the old folder; `app_data` is kept. (An `_internal` folder left by 0.84 isn't used anymore and can be deleted.)
 
-Windows may show "Windows protected your PC" the first time, because the program isn't signed with a code-signing certificate. Click **More info**, then **Run anyway**.
+#### Windows protected your PC
 
-yt-dlp is built into the `.exe`. YouTube changes often, so if caption downloads start failing, run `build_exe.bat` again to get the newest yt-dlp. Deno is not built in: install it on the PC as in the [Quick start](#quick-start). **Help > Check Setup...** runs the same checks as `--doctor`; from a command prompt in the program's folder, `"Rx Video Summarizer.exe" --doctor` prints them there.
+Windows SmartScreen may show this blue window about an "unrecognized app" the first time you run a new build. It appears because the program is new to Windows and isn't signed with a paid code-signing certificate, not because a virus was found. If you got the zip from someone you trust:
+
+- **At the warning:** click **More info**, then **Run anyway**.
+- **To avoid it:** before unzipping, right-click the zip, choose **Properties**, check **Unblock** and click **OK**.
+- **If there's no Run anyway button:** the PC may be managed by a workplace or school, or have Smart App Control turned on. Leave those protections on. On a managed PC, ask whoever looks after it.
+
+The portable zip has these steps in `READ ME FIRST.txt`, next to the program's folder.
+
+yt-dlp is built into the `.exe`. YouTube changes often, so if caption downloads start failing, run `build_exe.bat` again to get the newest yt-dlp. The JavaScript runtime that some YouTube videos need (QuickJS) is inside the `.exe` too, so there's nothing else to install. **Help > Check Setup...** runs the same checks as `--doctor`; from a command prompt in the program's folder, `"Rx Video Summarizer.exe" --doctor` prints them there.
 
 If Windows shows an old icon after a rebuild, unpin the app and pin it again, or run `ie4uinit.exe -show`. If that doesn't work, clear the icon cache in PowerShell:
 
@@ -360,8 +453,8 @@ Start with **Help > Check Setup...** (or `--doctor`): it finds most setup proble
 | Problem                                                      | Fix                                                          |
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | "yt-dlp couldn't be loaded" or "too old"                     | Run the `pip install -U ...` command the message shows. It names the exact Python to use. |
-| A warning at startup about a JavaScript runtime              | Install Deno (`winget install DenoLand.Deno`), then close and reopen PyCharm (or the window you start the app from) and the app. |
-| "No transcript" for a video that has captions                | Usually no JavaScript runtime, or one installed while PyCharm or the app was already open. Install Deno and restart both. The message says when this is the likely cause. |
+| A warning at startup about a JavaScript runtime              | On Windows: the app's own `qjs.exe` is missing or was blocked, usually by a virus scanner. Get the program again, or install Deno (`winget install DenoLand.Deno`) and restart the app. On macOS and Linux: install Deno, then restart the app and the window you start it from. |
+| "No transcript" for a video that has captions                | Usually yt-dlp needs an update, because YouTube changed something: update it, or get a newer build of the program. The message says when a missing JavaScript runtime is the likely cause. |
 | "No transcript"                                              | The video has no captions: common for music videos, very new uploads and live streams. Captions that are part of the picture can't be read. If YouTube's player has a **CC** button, the video has real captions. |
 | "YouTube sent them empty"                                    | Update yt-dlp with the command in the message, then restart the app. |
 | Rumble: "turned the download away (HTTP 403)"                | Follow the message. Usually curl_cffi is missing from the Python the app runs with; the message shows the exact install command. For the `.exe`, rebuild with the current `build_exe.bat`. |
@@ -371,10 +464,14 @@ Start with **Help > Check Setup...** (or `--doctor`): it finds most setup proble
 | "Choose a loaded model ID" or a wrong model                  | Click **Test connection** and pick a model from the list.    |
 | The status line keeps saying the model *is thinking*, and no summary appears | The model is thinking in circles. Click **Stop**, set **Reasoning** to `low` (or `auto`), and try again. If it still happens, try **Regenerate** or another model. |
 | Summaries of long videos are slow or split into many parts   | Load the model with a larger context in your AI server, and set **Context** to match. |
+| The Transcript tab says "not translated"                     | Check **Translate** in Settings, then click **Regenerate**. |
+| A summary or an answer isn't in English                     | The video isn't either. Check **Translate** in Settings, then click **Regenerate** or ask again. |
+| **Ask video** misses parts of a long video in another language | Ask in the video's language: the parts are found by the words of your question. Or check **Translate** and click **Regenerate**, then ask in English. |
 | The summary ends with "cut off"                              | The model reached its output limit. Try **Regenerate**, a shorter style, or a larger context. |
 | The status line says the context was *assumed*               | Your AI server didn't report it. Set **Context** in Settings to what your model is loaded with. |
 | "That isn't a link to a YouTube or Rumble video"             | The program only reads YouTube and Rumble videos. Copy the video's link from the address bar or its Share button. Channel and playlist pages aren't single videos. |
 | "Rx Video Summarizer is already open"                        | Look for the window on the taskbar. If it isn't there, it may still be closing: wait a few seconds and start the program again. |
+| "Transcript Not Saved"                                       | The note was saved and is in your library, but its transcript file couldn't be written, usually because it's open in another program. Close it there and export again. |
 | "PDF Not Saved"                                              | The note was saved. If the message says fpdf2 isn't installed, run the command it shows. If the PDF is open in a viewer, close it and export again. |
 | "...closed the connection before it answered"               | A server on your PC usually does that when it runs out of memory or crashes: check its window or log, then try again with a smaller model or a smaller **Context**. For a cloud service, try again in a moment. |
 | "...is busy (HTTP 503). Trying again"                        | The service is overloaded for a moment. The app tries twice more on its own; if it still fails, wait a minute and click **Regenerate**. |
@@ -412,12 +509,14 @@ Rx Video Summarizer/
 ├── rx_video_summarizer.py      Start the program here
 ├── run_summarizer.bat          Starts it on Windows (double-click)
 ├── build_exe.bat               Builds the Windows .exe and its portable zip
+├── build_helper.py             Used by build_exe.bat: version details and LICENSE
 ├── requirements.txt            The Python packages it needs
 ├── RxVideoSummarizer.ico       App icon (the .exe and the window on Windows)
 ├── README.md
 ├── LICENSE
+├── READ ME FIRST.txt           What to do about Windows' SmartScreen warning; goes into the portable zip
 ├── CHANGELOG.md                What changed in each version
-├── _images/                    Pictures for this page
+├── _images/                    The screenshots and badges on this page
 ├── app_data/                   Your settings, library and log (created on first run)
 └── rxvideo/                    The program itself
     ├── __init__.py
@@ -448,7 +547,9 @@ Rx Video Summarizer/
     │   ├── icon_48.png
     │   ├── ding.wav            The "note saved" sound
     │   ├── OpenSans-*.ttf      The PDF font: regular, bold, italic, bold italic
-    │   └── OFL.txt             The font's license (SIL Open Font License)
+    │   ├── OFL.txt             The font's license (SIL Open Font License)
+    │   ├── qjs.exe             QuickJS, for YouTube's JavaScript check (Windows)
+    │   └── LICENSE-quickjs.txt
     └── gui/                    The window
         ├── __init__.py
         ├── app.py
@@ -463,6 +564,8 @@ Rx Video Summarizer/
         ├── reading.py
         ├── markdown_view.py
         ├── style_editor.py
+        ├── summary_editor.py
+        ├── icons.py
         └── widgets.py
 ```
 
@@ -509,7 +612,7 @@ Keep the `rxvideo` folder next to `rx_video_summarizer.py`. Without `assets`, th
 
 | File                 | What it does                                                 |
 | -------------------- | ------------------------------------------------------------ |
-| `history.py`         | Saves your settings in `app_data` (and reads the Recent videos kept by 0.61 and earlier). |
+| `history.py`         | Saves your settings in `app_data`. |
 | `library.py`         | The library (`app_data/library.db`): exported videos, their summaries and questions, Recent, and search. |
 | `library_import.py`  | Rebuilds the library from a notes folder: reads notes of every version and the transcript files. |
 | `export.py`          | Writes the Markdown notes and transcript files: names, YAML properties, the thumbnail, the "note saved" sound. |
@@ -533,6 +636,8 @@ Keep the `rxvideo` folder next to `rx_video_summarizer.py`. Without `assets`, th
 | `menus.py`          | The menu bar, with every command and its shortcut.           |
 | `markdown_view.py`  | Shows Markdown and turns the box back into Markdown for Copy and Export. |
 | `style_editor.py`   | The **Edit styles...** window.                               |
+| `summary_editor.py` | Edit summary and Edit Q&A: the editor in the tabs, its toolbar and list keys. |
+| `icons.py`          | Draws the editor's toolbar icons, for light and dark mode.   |
 | `widgets.py`        | Small parts: tooltips, message boxes with clickable links, confirmation dialogs, scroll bars, the clipboard. |
 
 ## License
@@ -541,4 +646,4 @@ Rx Video Summarizer is released under the [MIT License](LICENSE): you may use, c
 
 ## Acknowledgments
 
-Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp), [curl_cffi](https://github.com/lexiforest/curl_cffi), [Deno](https://deno.com), [Pillow](https://python-pillow.org) and [fpdf2](https://py-pdf.github.io/fpdf2/) (LGPL-3.0 license); the window uses Python's Tkinter. PDFs use the [Open Sans](https://github.com/googlefonts/opensans) font (SIL Open Font License 1.1, in `rxvideo/assets/OFL.txt`). YouTube is a trademark of Google LLC and Rumble of Rumble Inc.; this project isn't affiliated with either.
+Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp), [curl_cffi](https://github.com/lexiforest/curl_cffi), [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (MIT license, in `rxvideo/assets/LICENSE-quickjs.txt`), [Pillow](https://python-pillow.org) and [fpdf2](https://py-pdf.github.io/fpdf2/) (LGPL-3.0 license); the window uses Python's Tkinter. PDFs use the [Open Sans](https://github.com/googlefonts/opensans) font (SIL Open Font License 1.1, in `rxvideo/assets/OFL.txt`). YouTube is a trademark of Google LLC and Rumble of Rumble Inc.; this project isn't affiliated with either.

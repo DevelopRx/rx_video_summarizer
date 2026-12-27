@@ -109,16 +109,6 @@ def install_mac_app_menu(root, menubar, on_about, on_settings, on_quit):
     root.createcommand("tk::mac::Quit", on_quit)
 
 
-def make_dpi_aware():
-    """Windows: sharp text on scaled screens (125%, 150%...). Call before creating the window."""
-    if IS_WIN:
-        try:
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except (AttributeError, OSError):
-            pass
-
-
 def open_file(path):
     """Open a file or folder with the program the system uses for it."""
     path = str(path)

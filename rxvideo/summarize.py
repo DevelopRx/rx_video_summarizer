@@ -53,6 +53,16 @@ QA_SYSTEM_PROMPT = (
     "Markdown.")
 
 
+def written_language(video, translate):
+    """The language to write a video's summary, note name and answers in: English, or without
+    Translate (in Settings) the video's own (0.90)."""
+    if translate or video.is_english:
+        return LANGUAGE
+    if not video.language or video.language == "an unknown language":
+        return "the language the speaker uses in the transcript"
+    return video.language
+
+
 def clean_ai_name(text):
     """Turn the model's reply into a usable name, or '' if it isn't one."""
     line = next((ln for ln in (text or "").splitlines() if ln.strip()), "").strip()
@@ -220,7 +230,8 @@ class Summarizer:
     is made smaller and sent again; notes already written are kept."""
 
     def __init__(self, video, spec, endpoint, *, progress=None, stream=None, temperature=TEMPERATURE,
-                 context_tokens=None, chunk_chars=None, cancel=None):
+                 context_tokens=None, chunk_chars=None, cancel=None, language=LANGUAGE):
+        self.language = language
         self.video, self.spec, self.endpoint = video, spec, endpoint
         self.progress = progress or print
         self.stream, self.temperature = stream, temperature
@@ -230,7 +241,12 @@ class Summarizer:
         self.header = f"Video title: {video.title}\n" + (f"Channel: {video.channel}\n" if video.channel else "")
         # the description's own words, without its ads and links: names and context (shownotes.py)
         self.header += shownotes.prompt_text(shownotes.for_video(video))
-        self.task = f"{spec.prompt} Write the summary in {LANGUAGE}."
+        self.task = f"{spec.prompt} Write the summary in {language}."
+        if language != LANGUAGE:
+            self.task += " Write the headings in that language too"
+            # the window knows a summary's own chapter list by this heading (shownotes.py)
+            self.task += (", except '## Chapters': keep that one exactly as it is."
+                          if "## Chapters" in spec.prompt else ".")
         if video.chapters:   # the creator's own chapters, with their start times
             listing = "\n".join(f"- [{fmt_ts(start)}] {title}" for start, title in video.chapters)
             self.header += f"The video's own chapters (from its creator):\n{listing}\n"
@@ -289,7 +305,7 @@ class Summarizer:
                 f"{self.header}\nThis is part {name} of the transcript (the video is split into "
                 f"{self.total} parts).\n\nTranscript part:\n{part}\n\n"
                 f"Task: Write detailed notes covering every important point, fact and "
-                f"example in this part. Write in {LANGUAGE}.{self.keep_times}",
+                f"example in this part. Write in {self.language}.{self.keep_times}",
                 label=f"Long video: notes on part {name} of {self.total}. The final summary will replace these.")
         except ContextOverflow:
             if len(part) <= MIN_CHUNK_CHARS:   # a part this short can't be split
@@ -349,7 +365,7 @@ class Summarizer:
             self.progress(f"Merging notes ({g} of {len(groups)})")
             try:
                 answer = self.ask(f"{self.header}\nMerge these notes from consecutive parts of the video into "
-                                  f"one set of detailed notes, keeping every important point.{self.keep_times}"
+                                  f"one set of detailed notes, keeping every important point. Write in {self.language}.{self.keep_times}"
                                   "\n\n" + "\n\n".join(group), show=False)
             except ContextOverflow:
                 self.sizes.shrink(len("\n\n".join(group)))
@@ -367,8 +383,8 @@ class Summarizer:
 
 
 def summarize(video, style, endpoint, *, progress=None, stream=None, temperature=TEMPERATURE,
-              context_tokens=None, chunk_chars=None, cancel=None):
-    """Summarize the video in the given style (a name or a StyleSpec). Returns an Answer.
+              context_tokens=None, chunk_chars=None, cancel=None, language=LANGUAGE):
+    """Summarize the video in the given style (a name or a StyleSpec), in language. Returns an Answer.
     progress(message) describes each step.
     stream(kind, value), if given, receives the answer as it is written:
         ("reset", label)  start of a new answer (label is a note for temporary text, or None)
@@ -376,7 +392,7 @@ def summarize(video, style, endpoint, *, progress=None, stream=None, temperature
         ("thinking", None) the model is reasoning before it writes"""
     summary = Summarizer(video, style_spec(style), endpoint, progress=progress, stream=stream,
                          temperature=temperature, context_tokens=context_tokens,
-                         chunk_chars=chunk_chars, cancel=cancel).run()
+                         chunk_chars=chunk_chars, cancel=cancel, language=language).run()
     summary = drop_title_heading(summary, video.title)
     return summary.replace(text=tidy_timestamps(summary.text),
                            created=datetime.date.today().isoformat())
@@ -469,11 +485,12 @@ def select_context(paragraphs, question, budget_chars):
 
 
 def ask_question(video, question, history, endpoint, *, summary="", on_text=None, on_thinking=None,
-                 context_tokens=None, cancel=None, on_wait=None, on_reset=None):
+                 context_tokens=None, cancel=None, on_wait=None, on_reset=None, language=LANGUAGE):
     """Answer a question about the video from its transcript. history: (question, Answer)
     pairs from earlier in the conversation; summary: the summary shown. Returns an Answer."""
-    # the English translation, if there is one: questions are matched against its words
-    paragraphs = video.paras_en or video.paras or ((0, video.text_en or video.text),)
+    # in the language of the answers (the English translation, if there is one): questions are
+    # matched against its words
+    paragraphs = (video.paras_en if language == LANGUAGE else None) or video.paras or ((0, video.text_en or video.text),)
     earlier = list(history)[-6:]
     budget = chunk_chars_for(context_tokens)
     summary = str(summary or "")[:2500]
@@ -491,7 +508,7 @@ def ask_question(video, question, history, endpoint, *, summary="", on_text=None
             intro += f"\nSummary of the video:\n{summary}\n"
         intro += ("\nTranscript (only the parts most related to the question; [...] marks "
                   "skipped parts):\n" if partial else "\nTranscript:\n") + transcript
-        messages = [{"role": "system", "content": f"{QA_SYSTEM_PROMPT} Answer in {LANGUAGE}."},
+        messages = [{"role": "system", "content": f"{QA_SYSTEM_PROMPT} Answer in {language}."},
                     {"role": "user", "content": intro},
                     {"role": "assistant", "content": "I've read the transcript. What would you like to know?"}]
         for q, a in earlier:

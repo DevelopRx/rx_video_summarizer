@@ -42,6 +42,7 @@ from .errors import (
     Unreachable,
     UsageLimit,
 )
+from .mdtext import whole_characters
 from .models import Answer, is_local_server
 
 log = logging.getLogger(__name__)
@@ -340,7 +341,7 @@ def _read_stream(resp, on_text, on_thinking=None, cancel=None, service="the serv
     incomplete = dropped or (streamed and not ended and finish is None)
     if incomplete and not dropped:
         log.warning("%s's answer stopped without a finish signal", service)
-    return Answer("".join(parts).strip(), cut_off=finish == "length", incomplete=incomplete,
+    return Answer(whole_characters("".join(parts)).strip(), cut_off=finish == "length", incomplete=incomplete,
                   prompt_tokens=usage.get("prompt_tokens") if isinstance(usage, dict) else None)
 
 
@@ -634,7 +635,7 @@ def _send(url, endpoint, payload, on_text, on_thinking, cancel):
     except (KeyError, IndexError, TypeError, AttributeError):
         raise BadResponse(str(data)[:300], service=service) from None
     usage = data.get("usage")
-    return Answer(strip_think(content), cut_off=choice.get("finish_reason") == "length",
+    return Answer(whole_characters(strip_think(content)), cut_off=choice.get("finish_reason") == "length",
                   prompt_tokens=usage.get("prompt_tokens") if isinstance(usage, dict) else None)
 
 

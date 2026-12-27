@@ -1,5 +1,6 @@
 """Markdown notes: file names, folders, note properties and the 'done' sound."""
 
+import contextlib
 import datetime
 import html
 import json
@@ -21,7 +22,7 @@ from .links import site_name, url_at
 from .shownotes import format_views
 # Text from outside (captions, the AI's answers, titles) in a note: how HTML and images in it
 # are made harmless is explained in mdtext.py. (Imported here for the window and the tests.)
-from .mdtext import CodeFences, escape_html, escape_html_md, escape_plain  # noqa: F401
+from .mdtext import CodeFences, escape_html, escape_html_md, escape_plain, whole_characters  # noqa: F401
 from .stylebook import strip_style_suffix
 
 log = logging.getLogger(__name__)
@@ -165,11 +166,12 @@ def _yaml_value(v):
     return json.dumps(str(v), ensure_ascii=False)   # a JSON string is valid YAML
 
 
-def front_matter(video, style=None, summarized=None, transcript=None):
+def front_matter(video, style=None, summarized=None, transcript=None, edited_notes=False):
     """Note properties (YAML front matter) for Obsidian and similar notes apps; every note has
     them (0.70), and a rebuild of the library reads them. summarized: the day the summary was
     written ('2026-12-18'); created is the day the note is made; transcript: the name of the
-    video's transcript file, without .md."""
+    video's transcript file, without .md. edited_notes: the note has the show notes as you
+    edited them (0.81), so a rebuild keeps them instead of the description."""
     q = _yaml_value
     lines = ["---", f"title: {q(video.title or 'Untitled video')}"]
     if video.key:
@@ -192,14 +194,38 @@ def front_matter(video, style=None, summarized=None, transcript=None):
         lines.append(f"summarized: {summarized}")
     if transcript:
         lines.append(f"transcript: {q(f'[[{transcript}]]')}")
+    if edited_notes:
+        lines.append("show_notes: edited")
     site = video.site or site_name(video.url)
     lines += [f"site: {q(site)}", f"created: {datetime.date.today().isoformat()}", "tags:",
               f"  - {site.lower()}", "---", ""]
     return "\n".join(lines) + "\n"
 
 
+def write_file(path, data):
+    """Write a file (text or bytes) so that a failure, such as a full disk, leaves the earlier
+    file as it was (0.82): a new file is written first, and takes the old one's place when
+    it's complete. Raises OSError if it can't."""
+    path = Path(path)
+    if isinstance(data, str):
+        data = whole_characters(data).replace("\n", os.linesep).encode("utf-8")
+    tmp = path.with_name(f"~{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:   # open in a program that lets others write it, but not replace it
+            if not path.is_file():
+                raise
+            path.write_bytes(data)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 # ----- the transcript file: one per video, next to its notes (0.70) -----
 TRANSCRIPT_SUFFIX = " - transcript"
+EDITED_NOTES_HEADING = "## Show Notes (edited)"   # the last section of a transcript file (0.82)
 
 
 def transcript_name(md_path):
@@ -226,12 +252,14 @@ def _timed_lines(video, paras):
     return lines
 
 
-def transcript_markdown(video):
-    """The video's transcript file: properties, the description, the chapters, the transcript
+def transcript_markdown(video, created=""):
+    """The video's transcript file: properties, the note's top lines (created: the day the
+    summary was written, 0.86) without the image, the description, the chapters, the transcript
     and, for a translated video, the English translation first. It holds everything a rebuild
     of the library needs about the video besides the summaries, so a rebuild never depends on
-    what was checked when a note was exported."""
-    from .shownotes import description_lines, markdown as description_markdown
+    what was checked when a note was exported. Show notes you edited are its last section, and
+    its show_notes property says whether there are any (0.82)."""
+    from .shownotes import description_lines, markdown as description_markdown, note_markdown
     q = _yaml_value
     site = video.site or site_name(video.url)
     props = [("id", q(video.key)), ("title", q(video.title or "Untitled video")),
@@ -241,12 +269,15 @@ def transcript_markdown(video):
              ("views", int(video.views) if getattr(video, "views", 0) else None),
              ("language", q(video.language) if video.language else None),
              ("captions", q(video.source) if video.source else None),
-             ("translated_by", q(video.translated_by) if video.translated and video.translated_by else None)]
+             ("translated_by", q(video.translated_by) if video.translated and video.translated_by else None),
+             ("show_notes", "edited" if video.show_notes is not None else "original")]
     lines = ["---", *(f"{k}: {v}" for k, v in props if v is not None), "tags:", "  - transcript", "---", "",
              f"# {escape_plain(video.title or 'Untitled video')}", ""]
     meta = video_meta(video)
     if meta:
         lines += [escape_plain(meta), ""]
+    if summary_date(created):
+        lines += [summary_date(created), ""]
     if video.url:
         lines += [f"<{video.url}>", ""]
     if description_lines(video.description):
@@ -262,22 +293,25 @@ def transcript_markdown(video):
     else:
         lines += ["## Transcript", ""]
     lines += _timed_lines(video, video.paras or (((0, video.text),) if video.text else ()))
+    if video.show_notes is not None:   # last, as they can have any headings of their own
+        lines.append(note_markdown(video).replace("## Show Notes", EDITED_NOTES_HEADING, 1) or EDITED_NOTES_HEADING)
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_transcript(video, md_path):
-    """Write the video's transcript file next to the note (only if it changed). Returns its
+def write_transcript(video, md_path, created=""):
+    """Write the video's transcript file next to the note (only if it changed). created: the
+    day the summary exported with it was written. Returns its
     path, or None for a video without a transcript (one brought in from an old note)."""
     if not video.text:
         return None
     path = md_path.parent / (transcript_name(md_path) + ".md")
-    text = transcript_markdown(video)
+    text = whole_characters(transcript_markdown(video, created))
     try:
         if path.read_text(encoding="utf-8") == text:
             return path
-    except OSError:
+    except (OSError, UnicodeDecodeError):   # not there, or saved by another editor: write it again
         pass
-    path.write_text(text, encoding="utf-8")
+    write_file(path, text)
     return path
 
 
@@ -295,9 +329,9 @@ def export_note(video, base_dir, file_name, make_markdown, md_path=None):
         img_dir = md_path.parent / IMAGES_DIR
         img_dir.mkdir(exist_ok=True)
         img_path = img_dir / (md_path.parent.name + _image_ext(data))  # shared by all styles
-        img_path.write_bytes(data)
+        write_file(img_path, data)
         image_ref = f"{IMAGES_DIR}/" + quote(img_path.name)
-    md_path.write_text(make_markdown(image_ref), encoding="utf-8")
+    write_file(md_path, make_markdown(image_ref))
     return md_path
 
 
@@ -330,16 +364,6 @@ def play_ding(delay=DING_DELAY):
         except Exception:
             log.debug("Couldn't play the sound", exc_info=True)
     threading.Thread(target=run, daemon=True).start()
-
-
-def open_in_file_manager(path):
-    path = str(path)
-    if sys.platform.startswith("win"):
-        os.startfile(path)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
 
 
 # [12:34] that isn't a link already ([12:34](...)), so linking twice changes nothing

@@ -30,7 +30,7 @@ class MenuBar:
             self.file.add_command(label=osc.QUIT_LABEL, accelerator="Alt+F4" if osc.IS_WIN else osc.accel("Q"),
                                   command=app.on_close)
 
-        edit = self._menu("Edit")
+        edit = self.edit = self._menu("Edit")
         for label, event, key in (("Cut", "<<Cut>>", "X"), ("Copy", "<<Copy>>", "C"),
                                   ("Paste", "<<Paste>>", "V"), ("Select All", "<<SelectAll>>", "A")):
             edit.add_command(label=label, accelerator=osc.accel(key),
@@ -40,6 +40,9 @@ class MenuBar:
                          command=app.paste_link_box)
         edit.add_command(label="Find in Transcript", accelerator=osc.accel("F"), command=app.open_find)
         edit.add_separator()
+        edit.add_command(label="Edit Summary", accelerator=osc.accel("E"), command=app.edit_summary)
+        edit.add_command(label="Edit Questions and Answers", command=app.edit_questions)
+        edit.add_command(label="Restore Original Show Notes...", command=app.restore_show_notes)
         edit.add_command(label="Edit Styles...", command=app.edit_styles)
         if osc.IS_LINUX:
             edit.add_separator()
@@ -66,8 +69,9 @@ class MenuBar:
         video.add_command(label="Summarize", accelerator=osc.accel("Return"), command=app.start)
         video.add_command(label="Regenerate", accelerator=osc.accel("R"), command=app.regenerate)
         video.add_command(label="Stop", accelerator="Esc", command=app.stop)
+        video.add_command(label="Clear", command=app.clear_window)
         video.add_separator()
-        recent = tk.Menu(video, tearoff=0, postcommand=lambda: app.fill_recent_menu(recent))
+        recent = tk.Menu(video, tearoff=0, font="AppMenu", postcommand=lambda: app.fill_recent_menu(recent))
         video.add_cascade(label="Recent Videos", menu=recent)
         video.add_command(label="Library...", accelerator=osc.accel("K"), command=app.search_library)
         video.add_command(label="Remove from Library...", command=app.remove_from_library)
@@ -100,5 +104,7 @@ class MenuBar:
         """Gray out what can't be done while a job runs, and Stop while none does."""
         busy = self.app.busy
         for label, enabled in (("Summarize", not busy), ("Regenerate", not busy), ("Stop", busy),
-                               ("Recent Videos", not busy)):
+                               ("Clear", not busy), ("Recent Videos", not busy)):
             self.video.entryconfigure(label, state="normal" if enabled else "disabled")
+        self.edit.entryconfigure("Edit Summary", state=str(self.app.edit_btn.cget("state")))
+        self.edit.entryconfigure("Edit Questions and Answers", state=str(self.app.ask_tab.edit_btn.cget("state")))

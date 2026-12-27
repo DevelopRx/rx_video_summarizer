@@ -3,7 +3,7 @@
 import re
 
 from ..captions import TS_RE, parse_ts, time_link
-from ..mdtext import CodeFences, defuse_code, escape_html, escape_plain
+from ..mdtext import CodeFences, defuse_code, emphasis, escape_html, escape_plain, without_bold_marks
 from ..links import url_at
 
 
@@ -15,7 +15,7 @@ _TIME_OR_LINK_RE = re.compile(TS_RE.pattern + r"(?:\(https?://[^)\s]+\))?")
 
 
 class MarkdownWriter:
-    """Shows simple Markdown (headings, bullets, **bold**, [m:ss] timestamps) in a Text
+    """Shows simple Markdown (headings, bullets, **bold**, *italic*, [m:ss] timestamps) in a Text
     box, all at once or piece by piece while an answer streams in. Finished lines are
     shown formatted; the line still being written is shown as plain text."""
 
@@ -73,19 +73,23 @@ class MarkdownWriter:
         bullet = re.match(r"^(\s*)[-*+]\s+(.*)", line)
         if heading:  # the level is kept for the export (all levels look the same here)
             level = f"hl{len(heading.group(1))}"
-            self.inline(heading.group(2).replace("**", ""), ("h", level) + extra)
+            self.inline(without_bold_marks(heading.group(2)), ("h", level) + extra)
         elif bullet:
-            self.box.insert("end", "    " * (len(bullet.group(1)) // 2) + "•  ", extra)
+            self.box.insert("end", "    " * (len(bullet.group(1).expandtabs(2)) // 2) + "•  ", extra)
             self.inline(bullet.group(2), extra)
         else:
             self.inline(line, extra)
 
     def inline(self, text, tags=()):
-        for part in re.split(r"(\*\*[^*]+\*\*)", text):
-            if len(part) > 4 and part.startswith("**") and part.endswith("**"):
-                self.times(part[2:-2], tags + ("b",))
-            elif part:
-                self.times(part, tags)
+        pos = 0
+        for start, end, stars in emphasis(text):
+            if start > pos:
+                self.times(text[pos:start], tags)
+            tag = "hi" if "h" in tags else {1: "i", 2: "b", 3: "bi"}[stars]
+            self.times(text[start + stars:end - stars], tags + (tag,))
+            pos = end
+        if pos < len(text):
+            self.times(text[pos:], tags)
 
     def times(self, text, tags):
         """Insert text, turning [12:34] timestamps into clickable times. A time the AI wrote
@@ -103,11 +107,12 @@ class MarkdownWriter:
             self.box.insert("end", text[pos:], tags)
 
 
-def markdown_from_box(box, video_url, image_md=""):
+def markdown_from_box(box, video_url, image_md="", header=True):
     """A Text box's formatted content as Markdown (headings, bold, bullets, timestamps
     as links, the thumbnail as an image). HTML tags and images in the text (the AI's answer
     can carry them over from captions) are written so Markdown apps show them instead of
-    running or loading them, code included (see mdtext.py)."""
+    running or loading them, code included (see mdtext.py). header=False: only the summary,
+    without the title, details, link, thumbnail and the window's own gray notes."""
     lines, active = [[]], set()
     for kind, value, _index in box.dump("1.0", "end-1c", text=True, tag=True, image=True):
         if kind == "tagon":
@@ -122,17 +127,21 @@ def markdown_from_box(box, video_url, image_md=""):
                     lines.append([])
                 if part:
                     lines[-1].append((part, frozenset(active)))
+
     def inline_md(segs):
-        line = ""
+        line, runs = "", []   # runs: [stars, text]; neighbors with the same stars are one run (0.82)
         for text, t in segs:
             ts = next((tag for tag in t if tag.startswith("ts_")), None)
-            if ts:
-                piece = time_link(text, url_at(video_url, int(ts[3:])))
+            piece = time_link(text, url_at(video_url, int(ts[3:]))) if ts else text
+            stars = "***" if "bi" in t else "**" if "b" in t else "*" if t & {"i", "hi"} else ""
+            if runs and runs[-1][0] == stars:
+                runs[-1][1] += piece
             else:
-                piece = text
-            if "b" in t and text.strip():  # **bold**, with spaces kept outside the stars
+                runs.append([stars, piece])
+        for stars, piece in runs:
+            if stars and piece.strip():  # **bold** or *italic*, with spaces kept outside the stars
                 lead, core, trail = re.match(r"^(\s*)(.*?)(\s*)$", piece, re.S).groups()
-                piece = f"{lead}**{core}**{trail}"
+                piece = f"{lead}{stars}{core}{stars}{trail}"
             line += piece
         return line
 
@@ -141,6 +150,9 @@ def markdown_from_box(box, video_url, image_md=""):
     for segs in lines:
         tags = set().union(*(t for _, t in segs)) if segs else set()
         if "shownotes" in tags:   # written from the video by the window, if Show notes is checked
+            continue
+        if not header and (tags & {"title", "meta", "link", "muted", "thumb_placeholder"}
+                           or any(text is None for text, _ in segs)):
             continue
         if any(text is None for text, _ in segs) or "thumb_placeholder" in tags:
             if image_md:

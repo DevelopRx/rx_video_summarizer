@@ -19,6 +19,7 @@ from ..summarize import (
     suggest_short_name,
     summarize,
     translate_transcript,
+    written_language,
 )
 
 log = logging.getLogger(__name__)
@@ -72,22 +73,32 @@ def _context(endpoint, contexts, post, token):
 
 
 def run_summary(request, contexts, post, token):
-    """Download (unless the video is already here), summarize, name and, if needed,
-    translate. contexts: a copy of the window's {(server, model): context} cache."""
+    """Download (unless request.cached has the video), summarize, name and, if
+    request.translate asks for it, translate. contexts: a copy of the window's {(server, model): context} cache."""
     try:
         endpoint = request.endpoint
         endpoint = endpoint.replace(model=resolve_model(endpoint))   # also checks the server
         video = request.cached
         if video is None:
             post("step", f"Downloading captions from {site_name(request.url)}")
-            video = fetch_transcript(request.url, cancel=token)
+            video = fetch_transcript(request.url, cancel=token, translate=request.translate)
             thumb, thumb_url = fetch_thumbnail(video)
             video = video.replace(thumb_bytes=thumb, thumb_url=thumb_url)
+            old = request.previous
+            if old is not None:
+                video = video.replace(show_notes=old.show_notes)   # your edits stay
+                if old.translated and not video.translated and old.text == video.text:
+                    # the same transcript: the AI needn't translate it again
+                    video = video.replace(text_en=old.text_en, paras_en=old.paras_en,
+                                          translated_by=old.translated_by)
+                if not thumb and old.thumb_bytes:
+                    video = video.replace(thumb_bytes=old.thumb_bytes, thumb_url=old.thumb_url)
         token.check()  # Stop clicked during the download
         post("video", (video, request.cached is not None))
         post("step", f"Checking the context length of {endpoint.model}")
         tokens = _context(endpoint, contexts, post, token)
-        summary = summarize(video, request.style, endpoint, progress=lambda msg: post("step", msg),
+        language = written_language(video, request.translate)
+        summary = summarize(video, request.style, endpoint, language=language, progress=lambda msg: post("step", msg),
                             stream=lambda kind, value: post("live_" + kind, value),
                             temperature=request.temperature, context_tokens=tokens,
                             chunk_chars=endpoint.preset.get("chunk_chars"), cancel=token)
@@ -96,9 +107,10 @@ def run_summary(request, contexts, post, token):
             post("step", "Choosing a short name for the files")
             # local servers: reasoning off for speed; cloud: leave it to the service
             quick = endpoint.replace(reasoning="off" if endpoint.local else None)
-            base = suggest_short_name(video, summary.text, quick, cancel=token)
+            base = suggest_short_name(video, summary.text, quick, language, cancel=token)
         video = video.replace(base_name=base)
-        translating = TRANSLATE_WITH_AI and not video.is_english and not video.translated
+        translating = (request.translate and TRANSLATE_WITH_AI
+                       and not video.is_english and not video.translated)
         post("summary", SummaryDone(video, summary, with_style_suffix(base, request.style), translating,
                                        request.style.name))
         if translating:  # YouTube had no English translation: let the AI translate it
@@ -137,6 +149,7 @@ def run_question(request, contexts, post, token):
         post("step", "Reading the transcript to answer")
         answer = ask_question(
             request.video, request.question, request.history, endpoint, summary=request.summary,
+            language=written_language(request.video, request.translate),
             on_text=lambda piece: post("ask_text", piece), on_thinking=lambda: post("live_thinking"),
             on_reset=lambda: post("ask_reset"),
             on_wait=lambda message: post("step", message),

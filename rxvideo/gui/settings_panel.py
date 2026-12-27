@@ -1,5 +1,5 @@
-"""The Settings section: AI service, server, API key, model, reasoning, context, output folder,
-appearance (system, light or dark) and text size. It remembers each service's own server, model and context, and gives the
+"""The Settings section: AI service, server, API key, model, reasoning, context, translation,
+output folder, appearance (system, light or dark) and text size. It remembers each service's own server, model and context, and gives the
 window an Endpoint (models.Endpoint) describing what's set."""
 import os
 import tkinter as tk
@@ -95,6 +95,15 @@ class SettingsPanel:
         context_box.pack(side="left")
         Tooltip(context_box, "How much text the model can read at once. Leave on 'auto' unless the "
                              "status bar says it was assumed; then set what your model is loaded with.")
+        # translation (0.90: a choice, off unless checked)
+        line = row("Translate")
+        self.translate = tk.BooleanVar(value=saved.get("translate") is True)
+        translate_box = ttk.Checkbutton(line, text="Translate videos in other languages into English",
+                                        variable=self.translate, style="Card.TCheckbutton")
+        translate_box.pack(side="left")
+        Tooltip(translate_box, "Checked: the summary, answers and transcript are in English. The AI translates the "
+                               "transcript when YouTube can't, which takes longer. Unchecked: everything stays "
+                               "in the video's language.")
         # output folder
         line = row("Output folder")
         out_dir = saved.get("output_dir")
@@ -162,12 +171,13 @@ class SettingsPanel:
         """What the settings file keeps of this panel (never the API keys)."""
         self.remember_service()
         return {"output_dir": self.output_dir.get().strip(), "service": self.service.get(),
-                "services": self.services, "reasoning": self.reasoning.get(), "save_pdf": self.save_pdf.get()}
+                "services": self.services, "reasoning": self.reasoning.get(), "save_pdf": self.save_pdf.get(),
+                "translate": self.translate.get()}
 
     def variables(self):
         """The values whose change should save the settings."""
         return (self.service, self.server, self.model, self.context, self.reasoning, self.output_dir,
-                self.save_pdf)
+                self.save_pdf, self.translate)
 
     # ----- services -----
     def remember_service(self):

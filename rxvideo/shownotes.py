@@ -25,7 +25,8 @@ import re
 import urllib.parse
 from dataclasses import dataclass
 
-from .captions import fmt_ts, parse_ts
+from .captions import TS_RE, fmt_ts, parse_ts, time_link
+from .links import url_at
 from .mdtext import escape_plain
 
 MAX_LINKS = 20
@@ -382,6 +383,134 @@ def markdown(description):
     # the last line of each paragraph needs no break after it
     body = [line.rstrip() if i + 1 == len(body) or not body[i + 1] else line
             for i, line in enumerate(body)]
+    return "## Show Notes\n\n" + "\n".join(body) + "\n"
+
+
+# ----- show notes you edited (0.81) -----
+_EDITED_MARKDOWN = re.compile(r"^\s*(?:#{1,6}|[-*+])\s+\S")   # a heading or a bullet you made
+_EDITED_BULLET = re.compile(r"^\s*[-*+]\s+\S")
+_RULE = re.compile(r"^\s*[-*_=][-*_=\s]*$")
+
+
+def note_text(video):
+    """The show notes of a video as text: as you edited them, else its description."""
+    if video.show_notes is not None:
+        return video.show_notes
+    return "\n".join(description_lines(video.description))
+
+
+def _edited_lines(notes):
+    """The lines of edited show notes, without the spaces at their start that would make them a
+    code block (0.82). A bullet under another keeps its own."""
+    out, in_list = [], False
+    for line in description_lines(notes):
+        text = line.lstrip()
+        line = line[:len(line) - len(text)].expandtabs(4) + text
+        bullet = _EDITED_BULLET.match(line) and not _RULE.match(line)
+        if not bullet or (not in_list and len(line) - len(text) > 3):
+            line = text
+        if line:
+            in_list = bool(bullet)
+        out.append(line)
+    return out
+
+
+def _edited_line(line, video_url):
+    """One line of edited show notes as Markdown. Unlike the description's, its headings, bullets,
+    bold, italic and [12:34] times count; everything else is made safe the same way."""
+    if _RULE.match(line) or not _EDITED_MARKDOWN.match(line):
+        mark = _BLOCK_START.match(line.strip())
+        if mark and not mark.group(0)[0].isdigit():
+            line = "\\" + line.strip()
+    out, parts = [], link_parts(line)
+    for i, (text, is_link) in enumerate(parts):
+        if is_link:
+            opened = i and parts[i - 1][0].endswith(("](", "<"))   # [text](https://...) as you wrote it
+            out.append(text if opened else f"<{text}>")
+        else:
+            then = parts[i + 1][0] if i + 1 < len(parts) else ""
+            safe = escape_plain(text, then)
+            out.append(TS_RE.sub(lambda m: time_link(m.group(1), url_at(video_url, parse_ts(m.group(1)))), safe)
+                       if video_url else safe)
+    return "".join(out).rstrip()
+
+
+# "## Chapters", but not "## Chapters 3-5 of the book"
+CHAPTERS_HEADING = re.compile(r"^(#{1,6})[ \t]*\**[ \t]*chapters\b(?![ \t]+\d)", re.I | re.M)
+# the line above a chapter list in a description: "Chapters:", "TIMESTAMPS", "Video chapters"
+_LIST_HEADING = re.compile(r"(?:(?:the|video|episode)\s+)?(?:chapters?|time\s?-?stamps?|time\s?-?codes?|"
+                           r"table of contents|contents)(?:\s+(?:list|index))?", re.I)
+
+
+def has_chapter_list(text, chapters=()):
+    """True if a summary's Markdown has a Chapters heading with times under it, also under
+    smaller headings, and every one of the video's chapters is among them (0.89: the AI may
+    list others of its own, and then the creator's stay in the show notes)."""
+    level, times = 0, set()   # level: of the Chapters heading we're under
+    for line in text.split("\n"):
+        heading = re.match(r"#{1,6}(?=\s|\*)", line)
+        if heading:
+            size, found = len(heading.group(0)), CHAPTERS_HEADING.match(line)
+            if found or not level or size <= level:
+                level = size if found else 0
+        if level:
+            times.update(parse_ts(t) for t in TS_RE.findall(line))
+    return bool(times) and all(int(t) in times for t, _title in chapters if t)
+
+
+def without_chapters(video):
+    """The video's description without its chapter list, and the list's own heading (0.88): for
+    under a summary that has the chapters at the top. A list that isn't the video's chapters,
+    or only some of them, stays, and so does a line with a link."""
+    lines = description_lines(video.description)
+    found = {}   # start -> [(line number, title), ...]
+    for n, line in enumerate(lines):
+        chapter = _chapter(line.strip())
+        if chapter:
+            found.setdefault(chapter[0], []).append((n, chapter[1]))
+    # yt-dlp adds an untitled chapter at 0:00 when the creator's first one starts later
+    if not video.chapters or not all(int(t) in found for t, _title in video.chapters if t) or \
+            not any(int(t) in found for t, _title in video.chapters):
+        return "\n".join(lines)
+    # (_chapter cuts long titles, so only their first 100 characters are compared)
+    words = lambda title: re.sub(r"[\W_]+", " ", title).strip().casefold()[:100]
+    drop = set()
+    for t, title in video.chapters:
+        places = found.get(int(t), [])
+        # the line with the chapter's title, if the time is on more than one; if none has it,
+        # they all stay: one could be the creator's own words (0.89)
+        same = [n for n, text in places if words(text) == words(title)]
+        if same or len(places) == 1:
+            drop.add(same[0] if same else places[0][0])
+    if not drop:
+        return "\n".join(lines)
+    above = min(drop) - 1
+    while above >= 0 and not lines[above].strip():
+        above -= 1
+    if above >= 0 and _LIST_HEADING.fullmatch(re.sub(r"^[\W_]+|[\W_]+$", "", lines[above])):
+        drop.add(above)
+    return "\n".join(description_lines("\n".join(
+        line for n, line in enumerate(lines) if n not in drop or _URL.search(line))))
+
+
+def shown_text(video, chapters_shown=False):
+    """The show notes under a summary: as you edited them, else the description, without its
+    chapter list if the summary has the chapters already (chapters_shown)."""
+    return without_chapters(video) if chapters_shown and video.show_notes is None else note_text(video)
+
+
+def note_markdown(video, chapters_shown=False):
+    """The '## Show Notes' section of a video's note: edited, or the description (shown_text)."""
+    if video.show_notes is None:
+        return markdown(shown_text(video, chapters_shown))
+    lines = _edited_lines(video.show_notes)
+    if not lines:
+        return ""
+    body = [_edited_line(line, video.url) if line.strip() else "" for line in lines]
+    for i, line in enumerate(lines[:-1]):   # plain lines keep their own lines, as in markdown(),
+        plain, bullet = not _EDITED_MARKDOWN.match(line), _EDITED_BULLET.match(line)
+        if body[i] and body[i + 1] and (plain or (bullet and not _EDITED_MARKDOWN.match(lines[i + 1]))):
+            body[i] += "  "   # ... and so does one right after a bullet (0.82)
     return "## Show Notes\n\n" + "\n".join(body) + "\n"
 
 
